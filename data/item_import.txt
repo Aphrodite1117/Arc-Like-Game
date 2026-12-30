@@ -1,3 +1,15 @@
+// code: アイテム識別コード。一意である必要があります。
+// name: 表示名。
+// type: healing / battle_use / weapon / head_armor / body_armor / accessory。
+// canUseInBattle: 戦闘中に使用可能か。
+// effect.operation: restore_hp または damage_hp。
+// effect.target: ally または enemy。
+// effect.amount: 回復量またはダメージ量。
+// effect.range: 攻撃アイテムの射程、回復アイテムの有効範囲。
+// effect.damageEffectId: 攻撃エフェクトのエフェクトID。
+// description: アイテム説明。
+// purchasePrice: 販売価格。
+// sellPrice: 売値。
 [
   {
     "code": "healing_potion",
@@ -7,7 +19,8 @@
     "effect": {
       "operation": "restore_hp",
       "target": "ally",
-      "amount": 10
+      "amount": 10,
+      "range": 1
     },
     "description": "味方1人のHPを10回復する。",
     "purchasePrice": 100,

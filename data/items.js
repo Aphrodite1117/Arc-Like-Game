@@ -11,7 +11,10 @@ window.GAME_ITEM_COMMON = (() => {
   function parseImport(text) {
     let definitions;
     try {
-      definitions = JSON.parse(String(text).replace(/^\uFEFF/, '').trim());
+      definitions = JSON.parse(String(text)
+        .replace(/^\uFEFF/, '')
+        .replace(/^\s*\/\/.*$/gm, '')
+        .trim());
     } catch (error) {
       throw new Error(`アイテムインポートを解析できません: ${error.message}`);
     }
@@ -32,7 +35,10 @@ window.GAME_ITEM_COMMON = (() => {
         && typeof effect.operation === 'string'
         && effect.operation.length > 0;
       const validEffectValues = effect?.operation === 'restore_hp'
-        ? effect.target === 'ally' && Number.isFinite(effect.amount) && effect.amount > 0
+        ? effect.target === 'ally'
+          && Number.isFinite(effect.amount)
+          && effect.amount > 0
+          && (!effect.range || (Number.isInteger(effect.range) && effect.range > 0))
         : effect?.operation === 'damage_hp'
           ? effect.target === 'enemy'
             && Number.isFinite(effect.amount)

@@ -1,4 +1,5 @@
 (async () => {
+  let MAP_DATA = null;
   async function loadImport(path, common, label) {
     const response = await fetch(path);
     if (!response.ok) {
@@ -32,6 +33,31 @@
   }
   const itemDefinitions = await loadImport('./data/item_import.txt', window.GAME_ITEM_COMMON, 'アイテムインポート');
   const skillDefinitions = await loadImport('./data/skill_import.txt', window.GAME_SKILL_COMMON, 'スキルインポート');
+  const mapIndexResponse = await fetch('./data/map_import.txt');
+  if (!mapIndexResponse.ok) {
+    throw new Error(`マップインデックスの読み込みに失敗しました: ${mapIndexResponse.status}`);
+  }
+  let mapIndex;
+  try {
+    mapIndex = JSON.parse((await mapIndexResponse.text())
+      .replace(/^\uFEFF/, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .trim());
+  } catch (error) {
+    throw new Error(`マップインデックスを解析できません: ${error.message}`);
+  }
+  const mapEntry = mapIndex.find((entry) => entry.id === 'grassland');
+  if (!mapEntry) throw new Error('草原マップ定義がありません');
+  const mapResponse = await fetch(`./data/maps/${mapEntry.file}`);
+  if (!mapResponse.ok) throw new Error(`マップ定義の読み込みに失敗しました: ${mapEntry.id}`);
+  const mapDefinition = await mapResponse.json();
+  if (!mapDefinition
+    || mapDefinition.id !== 'grassland'
+    || !Number.isInteger(mapDefinition.width)
+    || !Number.isInteger(mapDefinition.height)
+    || !Array.isArray(mapDefinition.obstacles)) {
+    throw new Error('マップ定義が不正です');
+  }
 
   const itemCategories = [
     { type: 'healing', label: '回復' },
@@ -43,6 +69,15 @@
   ];
   const itemDefinitionsByCode = window.GAME_ITEM_COMMON.buildMap(itemDefinitions);
   const skillDefinitionsById = window.GAME_SKILL_COMMON.buildMap(skillDefinitions);
+  MAP_DATA = {
+    name: mapDefinition.name,
+    width: mapDefinition.width,
+    height: mapDefinition.height,
+    terrain: Array.from({ length: mapDefinition.height }, () =>
+      Array(mapDefinition.width).fill(mapDefinition.terrain)
+    ),
+    obstacles: mapDefinition.obstacles
+  };
   for (const item of itemDefinitions) {
     if (item.effect?.operation === 'damage_hp'
       && !effectDefinitionsById.has(item.effect.damageEffectId)) {
@@ -71,14 +106,8 @@
   ctx.imageSmoothingEnabled = false;
   const worldMapCanvas = document.getElementById('worldMap');
   const worldCtx = worldMapCanvas.getContext('2d');
-  const W = 600, H = 550;
-  const MAP_DATA = {
-    name: '草原の訓練場',
-    width: 16,
-    height: 16,
-    terrain: Array.from({ length: 16 }, () => Array(16).fill('grass')),
-    obstacles: []
-  };
+  const W = 600;
+  let H = 550;
   const FACING_VECTORS = {
     up: { x: 0, y: -1 },
     right: { x: 1, y: 0 },
@@ -102,6 +131,19 @@
     locationTitle: document.getElementById('locationTitle'),
     fieldMessage: document.getElementById('fieldMessage'),
     battleScreen: document.getElementById('battleScreen'),
+    selectedUnitHud: document.getElementById('selectedUnitHud'),
+    selectedUnitIconPortrait: document.getElementById('selectedUnitIconPortrait'),
+    selectedUnitName: document.getElementById('selectedUnitName'),
+    selectedUnitLevel: document.getElementById('selectedUnitLevel'),
+    selectedUnitHp: document.getElementById('selectedUnitHp'),
+    selectedUnitSp: document.getElementById('selectedUnitSp'),
+    selectedUnitAtk: document.getElementById('selectedUnitAtk'),
+    selectedUnitMgk: document.getElementById('selectedUnitMgk'),
+    selectedUnitDef: document.getElementById('selectedUnitDef'),
+    selectedUnitSpd: document.getElementById('selectedUnitSpd'),
+    selectedUnitHpBar: document.getElementById('selectedUnitHpBar'),
+    selectedUnitExp: document.getElementById('selectedUnitExp'),
+    selectedUnitExpBar: document.getElementById('selectedUnitExpBar'),
     turnLabel: document.getElementById('turnLabel'),
     phaseLabel: document.getElementById('phaseLabel'),
     attackBtn: document.getElementById('attackBtn'),
@@ -189,11 +231,12 @@
     itemCategory: 'healing',
     battleOver: false,
     focusId: null,
+    battlePan: null,
     animationLock: true,
     movementConfirmed: false,
     movementOrigin: null,
     movementTiles: new Set(),
-    camera: { scale: 1, offsetX: 0, offsetY: 0 },
+    camera: { scale: 2, offsetX: -300, offsetY: -240 },
     pendingBounty: 0,
     gold: 0,
     resultShown: false,
@@ -229,6 +272,8 @@
   ].slice(0, TEST_ENEMY_COUNT);
   const units = [...allyUnits, ...enemyUnits];
   const initialUnits = units.map((unit) => ({ ...unit }));
+  let forestLayerCache = null;
+  let battleBgm = null;
 
   function rect(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
   function line(x1, y1, x2, y2, c, w = 1) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
@@ -240,7 +285,7 @@
     const tileWidth = 34 + 6 * depth;
     return {
       x: W / 2 + (x - MAP_DATA.width / 2) * tileWidth,
-      y: 125 + 340 * Math.pow(depth, 1.08)
+      y: 125 + (H - 195) * Math.pow(depth, 1.08)
     };
   }
 
@@ -264,6 +309,12 @@
     return x >= 0 && y >= 0 && x < MAP_DATA.width && y < MAP_DATA.height;
   }
 
+  function isObstacleAt(x, y) {
+    return MAP_DATA.obstacles.some((obstacle) =>
+      obstacle.type === 'rock' && obstacle.x === x && obstacle.y === y
+    );
+  }
+
   function getUnitAt(x, y) {
     return units.find((u) => u.hp > 0 && u.x === x && u.y === y) || null;
   }
@@ -283,6 +334,17 @@
 
   function isFacingTarget(unit, target) {
     return getForwardDistance(unit, target) === 1;
+  }
+
+  function isBackAttack(attacker, target) {
+    if (!attacker || !target) return false;
+    const targetBack = FACING_VECTORS[target.facing] || FACING_VECTORS.up;
+    return attacker.x - target.x === -targetBack.x
+      && attacker.y - target.y === -targetBack.y;
+  }
+
+  function normalizeDamage(value, fallback = 1) {
+    return Number.isFinite(value) ? Math.max(1, Math.round(value)) : fallback;
   }
 
   function getFacingTowardCell(unit, cell) {
@@ -310,6 +372,40 @@
     if (last.y > previous.y) return 'down';
     if (last.y < previous.y) return 'up';
     return unit.facing;
+  }
+
+  function getForestLayerCache() {
+    if (forestLayerCache) return forestLayerCache;
+    const layer = document.createElement('canvas');
+    layer.width = 5400;
+    layer.height = 3600;
+    const forest = layer.getContext('2d');
+    forest.fillStyle = '#1e3526';
+    forest.fillRect(0, 0, layer.width, layer.height);
+    for (let worldY = -1500; worldY < 1900; worldY += 62) {
+      for (let worldX = -2300 + (Math.floor(worldY / 62) % 2) * 34; worldX < 2900; worldX += 68) {
+        const x = worldX + 2400;
+        const y = worldY + 1600;
+        forest.fillStyle = '#17251c';
+        forest.fillRect(x - 3, y - 8, 7, 26);
+        forest.fillStyle = '#31563a';
+        forest.beginPath();
+        forest.moveTo(x - 14, y - 8);
+        forest.lineTo(x, y - 28);
+        forest.lineTo(x + 14, y - 8);
+        forest.closePath();
+        forest.fill();
+        forest.fillStyle = '#3c6845';
+        forest.beginPath();
+        forest.moveTo(x - 11, y + 3);
+        forest.lineTo(x, y - 16);
+        forest.lineTo(x + 11, y + 3);
+        forest.closePath();
+        forest.fill();
+      }
+    }
+    forestLayerCache = layer;
+    return forestLayerCache;
   }
 
   function drawTile(x, y, terrain) {
@@ -342,6 +438,27 @@
         const y = diagonal - x;
         if (y >= 0 && y < MAP_DATA.height) drawTile(x, y, MAP_DATA.terrain[y][x]);
       }
+    }
+    for (const obstacle of MAP_DATA.obstacles) {
+      if (obstacle.type !== 'rock') continue;
+      const center = unitPoint(obstacle.x, obstacle.y);
+      ctx.fillStyle = '#0005';
+      ctx.beginPath();
+      ctx.ellipse(center.x, center.y + 4, 18, 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      polygon([
+        [center.x - 18, center.y + 2],
+        [center.x - 11, center.y - 22],
+        [center.x + 10, center.y - 25],
+        [center.x + 20, center.y - 5],
+        [center.x + 13, center.y + 8]
+      ], '#77786f');
+      polygon([
+        [center.x - 11, center.y - 22],
+        [center.x + 10, center.y - 25],
+        [center.x + 3, center.y - 8],
+        [center.x - 15, center.y - 2]
+      ], '#9a9b91');
     }
   }
 
@@ -485,6 +602,24 @@
       return;
     }
 
+    if (effect.phase === 'item_heal') {
+      const target = units.find((unit) => unit.id === effect.targetId);
+      if (!target) return;
+      ensureVisualPosition(target);
+      const point = unitPoint(target.renderX, target.renderY);
+      ctx.save();
+      ctx.globalAlpha = 0.75 * (1 - effect.progress);
+      ctx.strokeStyle = effect.effectData?.impactColor || '#a9ffc7';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y - 18, 10 + effect.progress * 28, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      text(`+${effect.damage}`, point.x - 12, point.y - 34 - effect.progress * 15, 17,
+        effect.effectData?.textColor || '#baffcf');
+      return;
+    }
+
     const attacker = units.find((unit) => unit.id === effect.attackerId);
     const target = units.find((unit) => unit.id === effect.targetId);
     if (!attacker || !target) return;
@@ -556,37 +691,25 @@
   }
 
   function drawHud() {
-    rect(0, 480, 600, 60, '#050505');
-    rect(0, 480, 600, 2, '#777');
-    const u = getSelectedUnit() || units[0];
-    rect(42, 485, 35, 50, '#211d16');
-    rect(49, 490, 21, 23, u.color);
-    rect(51, 485, 17, 9, '#34251d');
-    rect(53, 497, 3, 3, '#161616');
-    rect(63, 497, 3, 3, '#161616');
-    let nameSize = 21;
-    ctx.font = `bold ${nameSize}px monospace`;
-    while (ctx.measureText(u.name).width > 122 && nameSize > 14) {
-      nameSize -= 1;
-      ctx.font = `bold ${nameSize}px monospace`;
+    if (ui.battleScreen.hidden) {
+      ui.selectedUnitHud.hidden = true;
+      return;
     }
-    text(u.name, 88, 503, nameSize, '#eee');
-    const nameWidth = ctx.measureText(u.name).width;
-    text(u.team === 'ally' ? `Lv ${u.level}` : 'Lv --', 88 + nameWidth + 8, 503, 12, '#bdbdbd');
-    text(`HP ${u.hp}/${u.maxHp}`, 90, 519, 14, '#ddd');
-    text(`SP ${u.sp}/${u.maxSp}`, 90, 537, 14, '#b8dafa');
-    text(`ATK ${u.attack}`, 220, 521, 13, '#eee');
-    text(`MGK ${u.mgk}`, 290, 521, 13, '#d6b8fa');
-    text(`DEF ${u.defense}`, 220, 538, 13, '#eee');
-    text(`SPD ${u.speed}`, 290, 538, 13, '#eee');
-    rect(420, 488, 146, 8, '#222');
-    rect(422, 490, 142 * (u.hp / u.maxHp), 4, '#d4c526');
-    rect(422 + 142 * (u.hp / u.maxHp), 490, 142 * (1 - u.hp / u.maxHp), 4, '#a32626');
+    const u = getSelectedUnit() || units[0];
+    ui.selectedUnitHud.hidden = false;
+    ui.selectedUnitIconPortrait.style.background = u.color;
+    ui.selectedUnitName.textContent = u.name;
+    ui.selectedUnitLevel.textContent = u.team === 'ally' ? `Lv ${u.level}` : 'Lv --';
+    ui.selectedUnitHp.textContent = `HP ${u.hp}/${u.maxHp}`;
+    ui.selectedUnitSp.textContent = `SP ${u.sp}/${u.maxSp}`;
+    ui.selectedUnitAtk.textContent = `ATK ${u.attack}`;
+    ui.selectedUnitMgk.textContent = `MGK ${u.mgk}`;
+    ui.selectedUnitDef.textContent = `DEF ${u.defense}`;
+    ui.selectedUnitSpd.textContent = `SPD ${u.speed}`;
+    ui.selectedUnitHpBar.style.width = `${Math.max(0, Math.min(100, (u.hp / u.maxHp) * 100))}%`;
     const levelExp = u.team === 'ally' ? u.exp - (u.level - 1) * 50 : 0;
-    text(u.team === 'ally' ? `EXP ${levelExp}/50` : 'EXP --', 420, 511, 10, '#ddd');
-    rect(422, 518, 142, 6, '#222');
-    if (u.team === 'ally') rect(422, 519, 142 * Math.min(levelExp / 50, 1), 4, '#61b5e5');
-    line(410, 484, 410, 536, '#555', 1);
+    ui.selectedUnitExp.textContent = u.team === 'ally' ? `EXP ${levelExp}/50` : 'EXP --';
+    ui.selectedUnitExpBar.style.width = `${u.team === 'ally' ? Math.max(0, Math.min(100, (levelExp / 50) * 100)) : 0}%`;
   }
 
   function drawActionHints() {
@@ -595,10 +718,13 @@
     const selectedItem = itemDefinitionsByCode.get(state.selectedItemCode);
     const selectingAttackItem = state.actionMode === 'item'
       && selectedItem?.effect.operation === 'damage_hp';
+    const selectingHealingItem = state.actionMode === 'item'
+      && selectedItem?.effect.operation === 'restore_hp';
     const selectedSkill = skillDefinitionsById.get(state.selectedSkillId);
     const selectingSkill = state.actionMode === 'skill' && selectedSkill;
 
-    if (active.team === 'ally' && !state.movementConfirmed && !selectingAttackItem && !selectingSkill) {
+    if (active.team === 'ally' && !state.movementConfirmed
+      && !selectingAttackItem && !selectingHealingItem && !selectingSkill) {
       for (const cell of state.movementTiles) {
         const [x, y] = cell.split(',').map(Number);
         const points = [
@@ -608,6 +734,10 @@
           mapPoint(x, y + 1)
         ];
         polygon(points.map((point) => [point.x, point.y]), 'rgba(255, 234, 120, 0.38)');
+      }
+      if (state.movementOrigin) {
+        const [originX, originY] = state.movementOrigin.split(',').map(Number);
+        drawTileOverlay(originX, originY, 'rgba(255, 190, 70, 0.82)');
       }
     }
 
@@ -627,6 +757,18 @@
                 ? 'rgba(90, 225, 145, 0.32)'
                 : 'rgba(255, 105, 75, 0.32)'
             );
+          }
+        }
+
+        if (selectingHealingItem) {
+          for (const cell of getItemTargetTiles(active)) {
+            const [x, y] = cell.split(',').map(Number);
+            drawTileOverlay(x, y, 'rgba(100, 220, 130, 0.32)');
+          }
+          for (const ally of units) {
+            if (ally.hp <= 0 || ally.team !== 'ally' || ally.hp >= ally.maxHp) continue;
+            if (!getItemTargetTiles(active).has(`${ally.x},${ally.y}`)) continue;
+            drawTileOverlay(ally.x, ally.y, 'rgba(180, 255, 180, 0.48)');
           }
         }
         drawTileOverlay(state.skillCenter.x, state.skillCenter.y, 'rgba(255, 220, 95, 0.62)');
@@ -687,21 +829,15 @@
   }
 
   function draw() {
+    resizeBattleCanvas();
     const camera = getCameraTransform();
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, W, 480);
+    ctx.rect(0, 0, W, H);
     ctx.clip();
     ctx.translate(camera.offsetX, camera.offsetY);
     ctx.scale(camera.scale, camera.scale);
-    rect(-2400, -1600, 5400, 3600, '#1e3526');
-    for (let y = -1500; y < 1900; y += 62) {
-      for (let x = -2300 + (Math.floor(y / 62) % 2) * 34; x < 2900; x += 68) {
-        rect(x - 3, y - 8, 7, 26, '#17251c');
-        polygon([[x - 14, y - 8], [x, y - 28], [x + 14, y - 8]], '#31563a');
-        polygon([[x - 11, y + 3], [x, y - 16], [x + 11, y + 3]], '#3c6845');
-      }
-    }
+    ctx.drawImage(getForestLayerCache(), -2400, -1600, 5400, 3600);
     drawBattleMap();
     drawActionHints();
     [...units].sort((a, b) => (a.x + a.y) - (b.x + b.y)).forEach(drawHuman);
@@ -713,16 +849,16 @@
 
   function getCameraTransform() {
     if (state.camera) return state.camera;
-    const scale = state.focusId ? 1.25 : 1;
+    const scale = state.focusId ? 2 : 2;
     const focused = getUnitById(state.focusId);
-    if (!focused) return { scale: 1, offsetX: 0, offsetY: 0 };
+    if (!focused) return { scale: 2, offsetX: -W / 2, offsetY: H * 0.58 - (H / 2) * 2 };
 
     ensureVisualPosition(focused);
     const point = unitPoint(focused.renderX, focused.renderY);
     return {
       scale,
       offsetX: W / 2 - point.x * scale,
-      offsetY: 240 - point.y * scale
+      offsetY: H * 0.58 - point.y * scale
     };
   }
 
@@ -731,15 +867,33 @@
     return {
       scale,
       offsetX: W / 2 - point.x * scale,
-      offsetY: 240 - point.y * scale
+      offsetY: H * 0.58 - point.y * scale
     };
+  }
+
+  function focusUnitInView(unit, scale = 2) {
+    if (!unit) return;
+    ensureVisualPosition(unit);
+    state.focusId = unit.id;
+    selected = unit.id;
+    state.camera = getCameraAt(unit.renderX + 0.5, unit.renderY + 0.5, scale);
+    draw();
   }
 
   function animateCamera(target, duration) {
     const start = { ...getCameraTransform() };
     const startTime = performance.now();
+    let finished = false;
     return new Promise((resolve) => {
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        state.camera = target;
+        resolve();
+      };
+      const timeoutId = setTimeout(finish, Math.max(duration + 1500, 2500));
       const step = (now) => {
+        if (finished) return;
         const progress = Math.min((now - startTime) / duration, 1);
         const eased = progress * progress * (3 - 2 * progress);
         state.camera = {
@@ -751,7 +905,8 @@
         if (progress < 1) {
           requestAnimationFrame(step);
         } else {
-          resolve();
+          clearTimeout(timeoutId);
+          finish();
         }
       };
       requestAnimationFrame(step);
@@ -1021,6 +1176,18 @@
     }, 50);
   }
 
+  function resizeBattleCanvas() {
+    const bounds = canvas.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const nextHeight = Math.max(550, Math.round(W * bounds.height / bounds.width));
+    if (canvas.width !== W || canvas.height !== nextHeight) {
+      canvas.width = W;
+      canvas.height = nextHeight;
+      ctx.imageSmoothingEnabled = false;
+    }
+    H = nextHeight;
+  }
+
   function syncDisplaySize() {
     const battleWasHidden = ui.battleScreen.hidden;
     ui.battleScreen.hidden = false;
@@ -1028,6 +1195,7 @@
     const stageWidth = ui.battleScreen.parentElement.getBoundingClientRect().width;
     ui.battleScreen.hidden = battleWasHidden;
     if (!battleHeight || !stageWidth) return;
+    resizeBattleCanvas();
 
     ui.fieldScreen.style.height = `${battleHeight}px`;
     ui.areaScreen.style.height = `${battleHeight}px`;
@@ -1039,6 +1207,7 @@
   }
 
   function startBattle() {
+    startBattleBgm();
     const openingView = [
       [3, 3],
       [13, 3],
@@ -1052,10 +1221,10 @@
     setTimeout(async () => {
       ui.introBanner.textContent = 'フィールドを確認中';
       for (const [x, y] of openingView) {
-        await animateCamera(getCameraAt(x, y, 1.45), 1400);
+        await animateCamera(getCameraAt(x, y, 2), 700);
       }
-      await animateCamera({ scale: 1, offsetX: 0, offsetY: 0 }, 850);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await animateCamera({ scale: 2, offsetX: -W / 2, offsetY: H * 0.58 - (H / 2) * 2 }, 500);
+      await new Promise((resolve) => setTimeout(resolve, 300));
 
       const first = pickNextUnit();
       if (!first) {
@@ -1063,13 +1232,13 @@
         return;
       }
       state.activeUnitId = first.id;
-      state.focusId = first.id;
       selected = first.id;
+      state.focusId = first.id;
       beginUnitTurn(first);
       updateTurnInfo();
       ui.introBanner.hidden = true;
-      await animateCamera(getCameraAt(first.x + 0.5, first.y + 0.5, 1.25), 800);
-      state.camera = null;
+      state.camera = { scale: 2, offsetX: -W / 2, offsetY: H * 0.58 - (H / 2) * 2 };
+      await animateCamera(getCameraAt(first.x + 0.5, first.y + 0.5, 2), 600);
       state.animationLock = first.team === 'enemy';
       updateTurnInfo();
       setMessage(`${first.name} のターンです。移動可能範囲から行動を開始してください`);
@@ -1108,14 +1277,12 @@
   }
 
   function getItemCount(unitId, itemCode) {
-    return inventory.get(unitId)?.get(itemCode) ?? 0;
+    return inventory.get(itemCode) ?? 0;
   }
 
   function resetInventory() {
-    for (const unitInventory of inventory.values()) {
-      for (const itemCode of itemDefinitionsByCode.keys()) {
-        unitInventory.set(itemCode, 10);
-      }
+    for (const itemCode of itemDefinitionsByCode.keys()) {
+      inventory.set(itemCode, 10);
     }
   }
 
@@ -1279,6 +1446,7 @@
     state.actionMode = 'skill';
     ui.skillInventoryDialog.hidden = true;
     setMessage(`${skill.name}の中心点を青い範囲から選択してください`);
+    focusUnitInView(active);
     updateTurnInfo();
     draw();
   }
@@ -1305,16 +1473,34 @@
     state.selectedItemTargetId = null;
     state.actionMode = 'item';
     ui.itemInventoryDialog.hidden = true;
+    focusUnitInView(active);
     if (item.effect.operation === 'damage_hp') {
-      setMessage(`${item.name} の正面に攻撃範囲を表示中です。対象を選び「使用」を押してください`);
+      const direction = FACING_VECTORS[active.facing] || FACING_VECTORS.up;
+      const targets = [];
+      for (let distance = 1; distance <= item.effect.range; distance += 1) {
+        const x = active.x + direction.x * distance;
+        const y = active.y + direction.y * distance;
+        if (!isInBounds(x, y) || isObstacleAt(x, y)) break;
+        const target = getUnitAt(x, y);
+        if (target && target.team === item.effect.target) targets.push(target);
+      }
+      if (targets.length === 1) {
+        state.selectedItemTargetId = targets[0].id;
+        setMessage(`${targets[0].name}を使用対象に選択しました。「使用」で確定します`);
+      } else if (targets.length > 1) {
+        state.selectedItemTargetId = null;
+        setMessage(`${item.name} の正面に攻撃範囲内の敵が複数います。対象を選び「使用」を押してください`);
+      } else {
+        state.selectedItemTargetId = null;
+        setMessage(`${item.name} の正面に攻撃範囲内の敵がいません`);
+      }
       updateTurnInfo();
       draw();
       return;
     }
 
     const targetName = item.effect.target === 'ally' ? '味方' : '敵';
-    const rangeMessage = Number.isFinite(item.effect.range) ? `（射程${item.effect.range}マス）` : '';
-    setMessage(`${targetName}の対象を選択してください${rangeMessage}`);
+    setMessage(`${targetName}の対象を選択してください`);
     updateTurnInfo();
     draw();
   }
@@ -1335,44 +1521,112 @@
     ui.messageBox.textContent = msg;
   }
 
+  function startBattleBgm() {
+    if (battleBgm?.source) return;
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    const context = battleBgm?.context || new AudioContext();
+    const gain = battleBgm?.gain || context.createGain();
+    gain.gain.value = 0.35;
+    const start = async () => {
+      try {
+        if (context.state === 'suspended') await context.resume();
+        let buffer = battleBgm?.buffer;
+        if (!buffer) {
+          const response = await fetch('./assets/audio/battle_bgm.mp3');
+          const data = await response.arrayBuffer();
+          buffer = await context.decodeAudioData(data);
+        }
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+        source.loopStart = 0;
+        source.loopEnd = buffer.duration;
+        source.connect(gain);
+        gain.connect(context.destination);
+        let offset = battleBgm?.offset || 0;
+        if (!offset) {
+          const savedOffset = Number(localStorage.getItem('battle_bgm_offset'));
+          if (Number.isFinite(savedOffset) && savedOffset > 0) offset = savedOffset;
+        }
+        battleBgm = { context, gain, source, buffer, offset, startedAt: context.currentTime };
+        source.start(0, offset % buffer.duration);
+      } catch (_) {}
+    };
+    battleBgm = { context, gain, source: null };
+    start();
+  }
+
+  function stopBattleBgm() {
+    if (!battleBgm) return;
+    try {
+      if (battleBgm.source) {
+        if (battleBgm.buffer && Number.isFinite(battleBgm.startedAt)) {
+          battleBgm.offset = ((battleBgm.offset || 0)
+            + Math.max(0, battleBgm.context.currentTime - battleBgm.startedAt))
+            % battleBgm.buffer.duration;
+          localStorage.setItem('battle_bgm_offset', String(battleBgm.offset));
+        }
+        battleBgm.source.stop();
+        battleBgm.source = null;
+      }
+    } catch (_) {}
+  }
+
   function ensureVisualPosition(unit) {
     if (unit.renderX === undefined) unit.renderX = unit.x;
     if (unit.renderY === undefined) unit.renderY = unit.y;
   }
 
-  function animateUnitMove(unit, targetX, targetY, onComplete) {
+  function animateUnitMove(unit, targetX, targetY, onComplete, fixedPath = null) {
     if (!unit) return;
     ensureVisualPosition(unit);
-    const startX = unit.renderX;
-    const startY = unit.renderY;
-    if (startX === targetX && startY === targetY) {
-      unit.renderX = targetX;
-      unit.renderY = targetY;
+    const path = fixedPath || findUnitMovementPath(unit, targetX, targetY);
+    if (!path) {
+      setMessage('移動可能範囲内の経路がありません');
       if (onComplete) onComplete();
       return;
     }
-
-    const startTime = performance.now();
-    const duration = 420;
-    const step = (now) => {
-      const t = Math.min((now - startTime) / duration, 1);
-      const eased = 1 - Math.pow(1 - t, 3);
-      unit.renderX = startX + (targetX - startX) * eased;
-      unit.renderY = startY + (targetY - startY) * eased;
-      draw();
-      if (t < 1) {
-        requestAnimationFrame(step);
-      } else {
+    const steps = path.map((cell) => ({ x: cell.x, y: cell.y }));
+    let stepIndex = 0;
+    const runNextStep = () => {
+      if (stepIndex >= steps.length) {
         unit.x = targetX;
         unit.y = targetY;
         unit.renderX = targetX;
         unit.renderY = targetY;
-        draw();
         if (onComplete) onComplete();
+        return;
       }
+      const next = steps[stepIndex];
+      const previous = stepIndex === 0
+        ? { x: unit.x, y: unit.y }
+        : steps[stepIndex - 1];
+      const facing = getFacingTowardCell(previous, next);
+      unit.facing = facing;
+      const fromX = unit.renderX;
+      const fromY = unit.renderY;
+      const startTime = performance.now();
+      const duration = 220;
+      const animate = (now) => {
+        const t = Math.min((now - startTime) / duration, 1);
+        const eased = 1 - Math.pow(1 - t, 3);
+        unit.renderX = fromX + (next.x - fromX) * eased;
+        unit.renderY = fromY + (next.y - fromY) * eased;
+        draw();
+        if (t < 1) {
+          requestAnimationFrame(animate);
+        } else {
+          unit.renderX = next.x;
+          unit.renderY = next.y;
+          stepIndex += 1;
+          draw();
+          runNextStep();
+        }
+      };
+      requestAnimationFrame(animate);
     };
-
-    requestAnimationFrame(step);
+    runNextStep();
   }
 
   function pickNextUnit() {
@@ -1416,6 +1670,8 @@
     state.animationLock = next.team === 'enemy';
     updateTurnInfo();
     draw();
+    const focusScale = 2;
+    animateCamera(getCameraAt(next.x + 0.5, next.y + 0.5, focusScale), 650);
 
     if (next.team === 'ally') {
       setMessage(`${next.name} のターンです。移動可能範囲から行動を開始してください`);
@@ -1527,7 +1783,7 @@
     state.movementConfirmed = false;
     state.movementOrigin = null;
     state.movementTiles = new Set();
-    state.camera = { scale: 1, offsetX: 0, offsetY: 0 };
+    state.camera = { scale: 2, offsetX: -W / 2, offsetY: H * 0.58 - (H / 2) * 2 };
     state.pendingBounty = 0;
     state.combatEffect = null;
     state.deathEffect = null;
@@ -1548,6 +1804,7 @@
   }
 
   function returnToField() {
+    stopBattleBgm();
     ui.resultScreen.hidden = true;
     ui.battleScreen.hidden = true;
     ui.fieldScreen.hidden = false;
@@ -1567,18 +1824,123 @@
   }
 
   function getReachableTiles(unit) {
-    const paths = getMovementPaths(unit);
-    paths.delete(`${unit.x},${unit.y}`);
-    return new Set(paths.keys());
+    const found = buildSimpleMovementMap(unit, unit.x, unit.y, unit.moveRange);
+    found.delete(`${unit.x},${unit.y}`);
+    return new Set(found.keys());
+  }
+
+  function findUnitMovementPath(unit, targetX, targetY, startX = unit.x, startY = unit.y, allowedTiles = null) {
+    if (!unit || !isInBounds(targetX, targetY)) return null;
+    if (isObstacleAt(targetX, targetY)) return null;
+    if (getUnitAt(targetX, targetY) && getUnitAt(targetX, targetY).id !== unit.id) return null;
+
+    const fixedReachable = allowedTiles || buildSimpleMovementMap(unit, startX, startY, unit.moveRange);
+    const fixedStartKey = `${startX},${startY}`;
+    if (!fixedReachable.has(fixedStartKey) && fixedStartKey !== `${unit.x},${unit.y}`) {
+      return null;
+    }
+    const targetKey = `${targetX},${targetY}`;
+    if (!fixedReachable.has(targetKey)) return null;
+
+    const buildRoute = (xFirst) => {
+      const route = [];
+      let x = startX;
+      let y = startY;
+      const moveAxis = (axis) => {
+        while ((axis === 'x' ? x : y) !== (axis === 'x' ? targetX : targetY)) {
+          const nextX = axis === 'x' ? x + (targetX > x ? 1 : -1) : x;
+          const nextY = axis === 'y' ? y + (targetY > y ? 1 : -1) : y;
+          const nextKey = `${nextX},${nextY}`;
+          if (!fixedReachable.has(nextKey)) return false;
+          if (isObstacleAt(nextX, nextY)) return false;
+          const occupant = getUnitAt(nextX, nextY);
+          if (occupant && occupant.id !== unit.id) return false;
+          route.push({ x: nextX, y: nextY });
+          x = nextX;
+          y = nextY;
+        }
+        return true;
+      };
+
+      if (xFirst) {
+        if (!moveAxis('x')) return null;
+        if (!moveAxis('y')) return null;
+      } else {
+        if (!moveAxis('y')) return null;
+        if (!moveAxis('x')) return null;
+      }
+      return route;
+    };
+
+    const directRoute = buildRoute(true) || buildRoute(false);
+    if (directRoute) return directRoute;
+
+    const bfsStartKey = `${startX},${startY}`;
+    const bfsQueue = [{ x: startX, y: startY, path: [] }];
+    const bfsVisited = new Set([bfsStartKey]);
+    const bfsDirections = [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 }
+    ];
+
+    while (bfsQueue.length) {
+      const current = bfsQueue.shift();
+      if (current.x === targetX && current.y === targetY) return current.path;
+
+      for (const direction of bfsDirections) {
+        const x = current.x + direction.x;
+        const y = current.y + direction.y;
+        const key = `${x},${y}`;
+        if (!isInBounds(x, y) || bfsVisited.has(key)) continue;
+        if (!fixedReachable.has(key)) continue;
+        if (isObstacleAt(x, y)) continue;
+        const occupant = getUnitAt(x, y);
+        if (occupant && occupant.id !== unit.id) continue;
+        bfsVisited.add(key);
+        bfsQueue.push({ x, y, path: [...current.path, { x, y }] });
+      }
+    }
+    return null;
+  }
+
+  function getItemTargetTiles(unit) {
+    const tiles = new Set([`${unit.x},${unit.y}`]);
+    for (let y = 0; y < MAP_DATA.height; y += 1) {
+      for (let x = 0; x < MAP_DATA.width; x += 1) {
+        if (manhattan(unit, { x, y }) <= unit.moveRange) {
+          tiles.add(`${x},${y}`);
+        }
+      }
+    }
+    return tiles;
   }
 
   function getSkillCenterTiles(unit, skill) {
-    return new Set(getMovementPaths(unit, unit.x, unit.y, skill.centerRange, true).keys());
+    const centerTiles = new Set();
+    for (let y = 0; y < MAP_DATA.height; y += 1) {
+      for (let x = 0; x < MAP_DATA.width; x += 1) {
+        if (manhattan({ x: unit.x, y: unit.y }, { x, y }) <= skill.centerRange) {
+          centerTiles.add(`${x},${y}`);
+        }
+      }
+    }
+    return centerTiles;
   }
 
   function getMovementPaths(unit, startX = unit.x, startY = unit.y, maxDistance = unit.moveRange, ignoreUnits = false) {
+    const found = buildSimpleMovementMap(unit, startX, startY, maxDistance, ignoreUnits);
+    const paths = new Map();
+    for (const [key, data] of found) {
+      paths.set(key, data.path);
+    }
+    return paths;
+  }
+
+  function buildSimpleMovementMap(unit, startX = unit.x, startY = unit.y, maxDistance = unit.moveRange, ignoreUnits = false) {
     const startKey = `${startX},${startY}`;
-    const paths = new Map([[startKey, []]]);
+    const found = new Map([[startKey, { distance: 0, parent: null, path: [] }]]);
     const queue = [{ x: startX, y: startY }];
     const directions = [
       { x: 1, y: 0 },
@@ -1589,23 +1951,29 @@
 
     while (queue.length) {
       const current = queue.shift();
-      const currentPath = paths.get(`${current.x},${current.y}`);
-      if (currentPath.length >= maxDistance) continue;
+      const currentKey = `${current.x},${current.y}`;
+      const currentData = found.get(currentKey);
+      if (!currentData || currentData.distance >= maxDistance) continue;
 
       for (const direction of directions) {
         const x = current.x + direction.x;
         const y = current.y + direction.y;
         if (!isInBounds(x, y)) continue;
         const key = `${x},${y}`;
-        if (paths.has(key)) continue;
+        if (found.has(key)) continue;
+        if (!ignoreUnits && isObstacleAt(x, y)) continue;
         const occupant = getUnitAt(x, y);
         if (!ignoreUnits && occupant && occupant.id !== unit.id) continue;
-        paths.set(key, [...currentPath, { x, y }]);
+        found.set(key, {
+          distance: currentData.distance + 1,
+          parent: currentKey,
+          path: [...currentData.path, { x, y }]
+        });
         queue.push({ x, y });
       }
     }
 
-    return paths;
+    return found;
   }
 
   function getAttackTargets(unit) {
@@ -1660,6 +2028,7 @@
   }
 
   function performDamageAction(attacker, target, damage, actionLabel, effectId, onComplete) {
+    damage = normalizeDamage(damage);
     const cameraBeforeAttack = { ...getCameraTransform() };
     const focusX = (attacker.x + target.x + 1) / 2;
     const focusY = (attacker.y + target.y + 1) / 2;
@@ -1724,7 +2093,7 @@
       }
 
       await animateCamera(cameraBeforeAttack, 300);
-      state.camera = null;
+      state.camera = cameraBeforeAttack;
       draw();
       await wait(300);
       if (onComplete) onComplete();
@@ -1737,10 +2106,12 @@
       setMessage(`${skill.name}を使うにはSPが足りません`);
       return false;
     }
+    const centerX = Number.isFinite(center?.x) ? Math.round(center.x) : -1;
+    const centerY = Number.isFinite(center?.y) ? Math.round(center.y) : -1;
     const targets = units.filter((unit) => (
       unit.hp > 0
       && unit.team === skill.target
-      && manhattan(unit, center) <= skill.range
+      && manhattan(unit, { x: centerX, y: centerY }) <= skill.range
       && (skill.operation !== 'restore_hp' || unit.hp < unit.maxHp)
     ));
     if (!targets.length) {
@@ -1750,7 +2121,11 @@
 
     user.sp -= skill.spCost;
     const results = targets.map((target) => {
-      const amount = window.GAME_SKILL_COMMON.calculateAmount(user, skill, target);
+      let amount = window.GAME_SKILL_COMMON.calculateAmount(user, skill, target);
+      if (skill.operation === 'damage_hp' && isBackAttack(user, target)) {
+        amount = Math.max(1, Math.round(amount * 1.5));
+      }
+      amount = normalizeDamage(amount);
       return { id: target.id, amount };
     });
     const cameraBeforeSkill = { ...getCameraTransform() };
@@ -1823,7 +2198,7 @@
       }
 
       await animateCamera(cameraBeforeSkill, 300);
-      state.camera = null;
+      state.camera = cameraBeforeSkill;
       draw();
       await wait(300);
       if (onComplete) onComplete();
@@ -1844,7 +2219,11 @@
       if (onComplete) onComplete();
       return;
     }
-    const damage = Math.max(1, attacker.attack - target.defense + Math.floor(Math.random() * 3));
+    const baseDamage = attacker.attack - target.defense;
+    const variance = Math.floor(Math.random() * 5) - 2;
+    let damage = Math.max(1, baseDamage + variance);
+    if (isBackAttack(attacker, target)) damage = Math.max(1, Math.round(damage * 1.5));
+    damage = normalizeDamage(damage);
     performDamageAction(
       attacker,
       target,
@@ -1966,7 +2345,7 @@
     state.levelUpStats = null;
     ui.levelUpBanner.classList.remove('show');
     ui.levelUpBanner.hidden = true;
-    state.camera = null;
+    state.camera = getCameraTransform();
     draw();
     const onComplete = state.levelUpCallback;
     state.levelUpCallback = null;
@@ -1974,8 +2353,7 @@
   }
 
   function useBattleItem(user, target, item, onComplete) {
-    const userInventory = inventory.get(user.id);
-    const count = userInventory?.get(item.code) ?? 0;
+    const count = inventory.get(item.code) ?? 0;
     if (!item.canUseInBattle || count <= 0) {
       setMessage(`${item.name}を持っていません`);
       return false;
@@ -1988,14 +2366,35 @@
       }
       const restored = Math.min(item.effect.amount, target.maxHp - target.hp);
       target.hp += restored;
-      userInventory.set(item.code, count - 1);
+      inventory.set(item.code, count - 1);
       setMessage(`${user.name} は ${target.name} に${item.name}を使った（HP ${restored} 回復）`);
+      state.combatEffect = {
+        phase: 'item_heal',
+        attackerId: user.id,
+        targetId: target.id,
+        operation: 'restore_hp',
+        damage: restored,
+        progress: 0,
+        effectData: {
+          type: 'heal',
+          textColor: '#baffcf',
+          impactColor: '#a9ffc7',
+          attackColor: '#9dffc0',
+          impactRadius: 18
+        }
+      };
+      updateTurnInfo();
+      draw();
     } else if (item.effect.operation === 'damage_hp') {
-      userInventory.set(item.code, count - 1);
+      inventory.set(item.code, count - 1);
+      const variance = Math.floor(item.effect.amount * (Math.random() * 0.4 - 0.2));
+      let variedDamage = Math.max(1, item.effect.amount + variance);
+      if (isBackAttack(user, target)) variedDamage = Math.max(1, Math.round(variedDamage * 1.5));
+      variedDamage = normalizeDamage(variedDamage);
       performDamageAction(
         user,
         target,
-        item.effect.amount,
+        variedDamage,
         `${user.name} は ${item.name}を使った！`,
         item.effect.damageEffectId,
         onComplete
@@ -2007,7 +2406,14 @@
 
     updateTurnInfo();
     draw();
-    if (onComplete) onComplete();
+    const run = async () => {
+      await animateCombatEffect(1000);
+      state.combatEffect = null;
+      draw();
+      await wait(300);
+      if (onComplete) onComplete();
+    };
+    run();
     return true;
   }
 
@@ -2095,12 +2501,18 @@
   function chooseBestMoveTile(unit, allies) {
     const reachable = getReachableTiles(unit);
     if (!reachable.size) return null;
-    const target = allies[0];
+    const target = [...allies].sort((a, b) =>
+      manhattan(unit, a) - manhattan(unit, b)
+      || a.hp - b.hp
+      || b.speed - a.speed
+    )[0];
     let best = null;
     for (const cell of reachable) {
       const [x, y] = cell.split(',').map(Number);
+      if (isObstacleAt(x, y) || getUnitAt(x, y)) continue;
       const value = Math.abs(x - target.x) + Math.abs(y - target.y);
-      if (!best || value < best.value) {
+      if (!best || value < best.value
+        || (value === best.value && manhattan({ x, y }, target) < manhattan(best, target))) {
         best = { x, y, value };
       }
     }
@@ -2121,16 +2533,41 @@
     draw();
 
     setTimeout(() => {
+      const adjacentTargets = allies
+        .filter((ally) => manhattan(unit, ally) === 1)
+        .sort((a, b) => a.hp - b.hp || b.speed - a.speed);
+      if (adjacentTargets.length) {
+        const target = adjacentTargets[0];
+        unit.facing = getFacingTowardCell(unit, target);
+        setTimeout(() => {
+          performAttack(unit, target, () => {
+            state.animationLock = false;
+            if (!checkBattleOver()) advanceTurn();
+          });
+        }, 180);
+        return;
+      }
+
       const moveTarget = chooseBestMoveTile(unit, allies);
       if (moveTarget) {
         const occupied = getUnitAt(moveTarget.x, moveTarget.y);
-        if (!occupied) {
+        if (!occupied && !isObstacleAt(moveTarget.x, moveTarget.y)) {
           setMessage(`${unit.name} は ${moveTarget.x},${moveTarget.y} へ移動した`);
-          unit.facing = getLastMovementDirection(unit, moveTarget.x, moveTarget.y);
+          const fixedPath = findUnitMovementPath(unit, moveTarget.x, moveTarget.y);
+          if (!fixedPath) {
+            state.animationLock = false;
+            setMessage('移動可能範囲内の経路がありません');
+            updateTurnInfo();
+            if (!checkBattleOver()) advanceTurn();
+            return;
+          }
           animateUnitMove(unit, moveTarget.x, moveTarget.y, () => {
-            const attackTargets = getAttackTargets(unit);
-            if (attackTargets.length) {
-              const target = attackTargets.sort((a, b) => a.hp - b.hp)[0];
+            const adjacencies = allies
+              .filter((ally) => manhattan(unit, ally) === 1)
+              .sort((a, b) => a.hp - b.hp || b.speed - a.speed);
+            if (adjacencies.length) {
+              const target = adjacencies[0];
+              unit.facing = getFacingTowardCell(unit, target);
               setTimeout(() => {
                 setTimeout(() => {
                   performAttack(unit, target, () => {
@@ -2145,7 +2582,7 @@
             setMessage(`${unit.name} は位置を取り直した`);
             state.animationLock = false;
             if (!checkBattleOver()) advanceTurn();
-          });
+          }, fixedPath);
           return;
         }
       }
@@ -2173,8 +2610,16 @@
     const active = getActiveUnit();
     if (!active || active.team !== 'ally' || state.movementConfirmed || state.actionMode) return;
     const key = `${x},${y}`;
-    if (!state.movementTiles.has(key) && key !== state.movementOrigin) {
+    if (!isInBounds(x, y)) {
       setMessage('その位置には移動できません');
+      return;
+    }
+    if (!state.movementTiles.has(key) && key !== state.movementOrigin) {
+      setMessage('移動可能範囲外です');
+      return;
+    }
+    if (isObstacleAt(x, y)) {
+      setMessage('岩には移動できません');
       return;
     }
     const occupied = getUnitAt(x, y);
@@ -2188,14 +2633,24 @@
     updateTurnInfo();
     setMessage(`${active.name} の移動位置を変更中...`);
     draw();
-    active.facing = getLastMovementDirection(active, x, y, active.x, active.y, active.moveRange * 2);
+    const [originX, originY] = state.movementOrigin.split(',').map(Number);
+    const fixedMovementTiles = new Set(state.movementTiles);
+    fixedMovementTiles.add(`${originX},${originY}`);
+    const fixedPath = findUnitMovementPath(active, x, y, active.x, active.y, fixedMovementTiles);
+    if (!fixedPath) {
+      state.animationLock = false;
+      setMessage('移動可能範囲内の経路がありません');
+      updateTurnInfo();
+      draw();
+      return;
+    }
     animateUnitMove(active, x, y, () => {
       selected = active.id;
       state.animationLock = false;
       setMessage('');
       updateTurnInfo();
       draw();
-    });
+    }, fixedPath);
   }
 
   function getGridFromPointer(px, py) {
@@ -2300,7 +2755,8 @@
         draw();
         return;
       }
-      if (Number.isFinite(item.effect.range) && manhattan(active, unit) > item.effect.range) {
+      if (item.effect.operation === 'restore_hp'
+        && !getItemTargetTiles(active).has(`${unit.x},${unit.y}`)) {
         setMessage('アイテムの射程外です');
         draw();
         return;
@@ -2351,7 +2807,7 @@
     const rect = canvas.getBoundingClientRect();
     const x = (e.clientX - rect.left) * W / rect.width;
     const y = (e.clientY - rect.top) * H / rect.height;
-    if (y >= 480) return;
+    if (y >= H) return;
 
     const cell = getGridFromPointer(x, y);
     const active = getActiveUnit();
@@ -2379,17 +2835,6 @@
       && active.team === 'ally'
       && !state.movementConfirmed
       && !state.actionMode;
-    if (
-      choosingMove
-      && !state.movementTiles.has(cellKey)
-      && cellKey !== state.movementOrigin
-    ) {
-      const facing = getFacingTowardCell(active, cell);
-      if (active.facing !== facing) {
-        active.facing = facing;
-        draw();
-      }
-    }
 
     const occupant = getUnitAt(cell.x, cell.y);
     if (occupant) {
@@ -2409,12 +2854,90 @@
     }
   }
 
+  function battlePointerDown(e) {
+    if (state.battleOver) return;
+    const rect = canvas.getBoundingClientRect();
+    e.preventDefault();
+    if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+    const baseCamera = getCameraTransform();
+    state.battlePan = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      rect,
+      baseCamera,
+      dragged: false,
+      targetOffsetX: baseCamera.offsetX,
+      targetOffsetY: baseCamera.offsetY,
+      currentOffsetX: baseCamera.offsetX,
+      currentOffsetY: baseCamera.offsetY,
+      raf: null
+    };
+  }
+
+  function battlePointerMove(e) {
+    const pan = state.battlePan;
+    if (!pan || pan.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const dx = e.clientX - pan.startX;
+    const dy = e.clientY - pan.startY;
+    if (!pan.dragged && Math.hypot(dx, dy) < 3) return;
+    pan.dragged = true;
+    const rawOffsetX = pan.baseCamera.offsetX + dx * W / pan.rect.width;
+    const rawOffsetY = pan.baseCamera.offsetY + dy * H / pan.rect.height;
+    const scale = pan.baseCamera.scale;
+    const worldLeft = mapPoint(0, 0).x;
+    const worldRight = mapPoint(MAP_DATA.width, MAP_DATA.height).x;
+    const worldTop = mapPoint(0, 0).y - 180;
+    const worldBottom = mapPoint(MAP_DATA.width, MAP_DATA.height).y + 180;
+    const horizontalExtra = W * 2;
+    const minOffsetX = W - worldRight * scale - horizontalExtra;
+    const maxOffsetX = -worldLeft * scale + horizontalExtra;
+    const minOffsetY = H - worldBottom * scale;
+    const maxOffsetY = -worldTop * scale;
+    pan.targetOffsetX = Math.max(minOffsetX, Math.min(maxOffsetX, rawOffsetX));
+    pan.targetOffsetY = Math.max(minOffsetY, Math.min(maxOffsetY, rawOffsetY));
+    pan.currentOffsetX = pan.targetOffsetX;
+    pan.currentOffsetY = pan.targetOffsetY;
+    state.camera = {
+      scale: pan.baseCamera.scale,
+      offsetX: pan.currentOffsetX,
+      offsetY: pan.currentOffsetY
+    };
+    draw();
+  }
+
+  function battlePointerUp(e) {
+    const pan = state.battlePan;
+    if (!pan || pan.pointerId !== e.pointerId) return;
+    state.battlePan = null;
+    if (!pan.dragged) pointer(e);
+  }
+
   function handleButtonClick(mode) {
     const active = getActiveUnit();
     if (!active || active.team !== 'ally' || state.battleOver || state.animationLock) return;
+    if (mode === 'attack') {
+      const frontTargets = getAttackTargets(active);
+      if (frontTargets.length) {
+        const target = frontTargets.sort((a, b) => a.hp - b.hp || b.speed - a.speed)[0];
+        state.movementConfirmed = true;
+        state.animationLock = true;
+        state.actionMode = null;
+        updateTurnInfo();
+        performAttack(active, target, () => {
+          state.animationLock = false;
+          updateTurnInfo();
+          if (!checkBattleOver()) advanceTurn();
+        });
+        draw();
+        return;
+      }
+    }
     state.actionMode = state.actionMode === mode ? null : mode;
     if (state.actionMode === 'attack') {
       setMessage(`${active.name} の正面にいる敵を選択してください`);
+      focusUnitInView(active);
     } else {
       setMessage(`${active.name} の行動を選択してください`);
     }
@@ -2462,7 +2985,23 @@
   ui.enterMapButton.addEventListener('click', enterSelectedMap);
   ui.cancelMapButton.addEventListener('click', closeMapEntryDialog);
   document.addEventListener('pointerdown', continueAfterLevelUp, true);
-  canvas.addEventListener('pointerdown', pointer);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (battleBgm) stopBattleBgm();
+    } else if (!ui.battleScreen.hidden) {
+      startBattleBgm();
+    }
+  });
+  window.addEventListener('pagehide', stopBattleBgm);
+  window.addEventListener('beforeunload', stopBattleBgm);
+  canvas.addEventListener('pointerdown', battlePointerDown);
+  canvas.addEventListener('pointermove', battlePointerMove);
+  canvas.addEventListener('pointerup', battlePointerUp);
+  canvas.addEventListener('pointercancel', (e) => {
+    const pan = state.battlePan;
+    if (pan?.raf !== null) cancelAnimationFrame(pan.raf);
+    state.battlePan = null;
+  });
   const worldKeys = {
     arrowup: 'up',
     w: 'up',
@@ -2535,7 +3074,7 @@
   ui.battleScreen.hidden = true;
   ui.fieldScreen.hidden = false;
   syncDisplaySize();
-  drawWorldMap();
   updateTurnInfo();
   draw();
+  drawWorldMap();
 })();

@@ -1,0 +1,19 @@
+{
+  "name": "arc-like-game",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/copy-web-assets.js",
+    "sync": "npm run build && npx cap sync android",
+    "android": "npm run sync && npx cap open android",
+    "android:build": "npm run sync && cd android && gradlew.bat assembleDebug",
+    "android:apk": "npm run android:build"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/core": "^8.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.0.0"
+  }
+}

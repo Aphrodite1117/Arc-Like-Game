@@ -1,0 +1,9 @@
+{
+  "appId": "com.arc.likegame",
+  "appName": "Arc-Like-Game",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false
+  }
+}

@@ -1,3 +1,5 @@
+// id: エフェクト識別ID。一意である必要があります。
+// file: data/effectsフォルダ内のエフェクト定義JSONファイル名。
 [
   { "id": "normal_slash", "file": "normal_slash.json" },
   { "id": "item_projectile", "file": "item_projectile.json" },

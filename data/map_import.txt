@@ -1,0 +1,5 @@
+// id: マップ識別ID。一意である必要があります。
+// file: data/mapsフォルダ内のマップ定義JSONファイル名。
+[
+  { "id": "grassland", "file": "grassland.json" }
+]

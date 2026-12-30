@@ -2,7 +2,10 @@ window.GAME_SKILL_COMMON = (() => {
   function parseImport(text) {
     let definitions;
     try {
-      definitions = JSON.parse(String(text).replace(/^\uFEFF/, '').trim());
+      definitions = JSON.parse(String(text)
+        .replace(/^\uFEFF/, '')
+        .replace(/^\s*\/\/.*$/gm, '')
+        .trim());
     } catch (error) {
       throw new Error(`スキルインポートを解析できません: ${error.message}`);
     }
@@ -56,10 +59,20 @@ window.GAME_SKILL_COMMON = (() => {
   }
 
   function calculateAmount(user, skill, target) {
-    const power = Math.max(1, Math.floor(user.mgk * skill.mgkMultiplier));
-    return skill.operation === 'restore_hp'
+    if (!user || !skill || !target) return 1;
+    const mgk = Number.isFinite(user.mgk) ? user.mgk : 1;
+    const multiplier = Number.isFinite(skill.mgkMultiplier) ? skill.mgkMultiplier : 1;
+    const power = Math.max(1, Math.floor(mgk * multiplier));
+    const baseAmount = skill.operation === 'restore_hp'
       ? Math.min(power, target.maxHp - target.hp)
       : Math.min(power, target.hp);
+    if (baseAmount <= 0) return 0;
+    const variance = Math.floor(baseAmount * (Math.random() * 0.4 - 0.2));
+    const variedAmount = Math.max(1, baseAmount + variance);
+    const boundedAmount = skill.operation === 'restore_hp'
+      ? Math.min(variedAmount, target.maxHp - target.hp)
+      : Math.min(variedAmount, target.hp);
+    return boundedAmount;
   }
 
   return { parseImport, validate, buildMap, calculateAmount };

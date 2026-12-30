@@ -1,3 +1,13 @@
+// id: スキル識別ID。一意である必要があります。
+// name: スキルの表示名。
+// description: スキル説明。
+// target: ally または enemy。
+// operation: restore_hp または damage_hp。
+// range: 効果範囲の中心からのマス数。
+// centerRange: 中心点を選択できる行動範囲。
+// spCost: 発動に必要なSP。
+// mgkMultiplier: MGKに掛ける威力係数。
+// effectId: effect_import.txtに登録されたエフェクトID。
 [
   {
     "id": "heal",

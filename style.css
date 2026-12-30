@@ -126,7 +126,113 @@ canvas {
   display: block; width: 100%; height: auto; aspect-ratio: 12 / 11;
   background: #000; image-rendering: pixelated;
   border: 1px solid #353535; box-shadow: 0 12px 40px #0009;
-  touch-action: manipulation;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+.selected-unit-hud {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  height: 64px;
+  min-height: 58px;
+  display: grid;
+  grid-template-columns: 12% 29% 25% 34%;
+  align-items: center;
+  gap: 1%;
+  padding: 6px 2.5%;
+  border-top: 2px solid #777;
+  background: rgba(5, 5, 5, 0.96);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+.selected-unit-icon {
+  display: grid;
+  place-items: center;
+  width: 78%;
+  aspect-ratio: 1;
+  border: 1px solid #555;
+  background: #211d16;
+}
+.selected-unit-icon span {
+  display: block;
+  width: 72%;
+  aspect-ratio: 1;
+  border-radius: 2px;
+  background: #9b4c19;
+}
+.selected-unit-main,
+.selected-unit-stats,
+.selected-unit-bars {
+  min-width: 0;
+}
+.selected-unit-name-row,
+.selected-unit-vitals,
+.selected-unit-stats,
+.selected-unit-exp {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+.selected-unit-name-row {
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.selected-unit-name-row strong {
+  max-width: 68%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #eee;
+  font-size: clamp(13px, 3.5vw, 21px);
+  line-height: 1.1;
+}
+.selected-unit-name-row span {
+  flex: 0 0 auto;
+  color: #bdbdbd;
+  font-size: clamp(9px, 2vw, 12px);
+}
+.selected-unit-vitals {
+  gap: 8px;
+  color: #ddd;
+  font-size: clamp(10px, 2.4vw, 15px);
+  white-space: nowrap;
+}
+.selected-unit-vitals span:last-child {
+  color: #b8dafa;
+}
+.selected-unit-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 8px;
+  color: #eee;
+  font-size: clamp(9px, 2.2vw, 14px);
+}
+.selected-unit-bars {
+  display: grid;
+  gap: 5px;
+}
+.selected-unit-bar {
+  height: clamp(5px, 1.2vw, 8px);
+  overflow: hidden;
+  border-radius: 2px;
+  background: #222;
+}
+.selected-unit-bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+}
+.hp-bar span { background: #d4c526; }
+.exp-bar { height: clamp(4px, 1vw, 6px); }
+.exp-bar span { background: #61b5e5; }
+.selected-unit-exp {
+  flex-wrap: wrap;
+  gap: 3px;
+  color: #ddd;
+  font-size: clamp(8px, 1.8vw, 10px);
+}
+.selected-unit-exp .selected-unit-bar {
+  flex: 1 1 100%;
 }
 .battle-ui {
   margin-top: 12px;
@@ -370,4 +476,80 @@ button.active {
   .item-inventory-panel { padding: 14px; }
   .action-bar { gap: 4px; }
   .action-bar button { padding: 8px 4px; font-size: 12px; }
+}
+
+@media (max-width: 700px) {
+  html, body {
+    width: 100%;
+    min-height: 100dvh;
+  }
+  body {
+    display: block;
+    padding:
+      env(safe-area-inset-top, 0)
+      0
+      env(safe-area-inset-bottom, 0);
+  }
+  .stage-wrap {
+    width: 100vw;
+  }
+  .battle-screen {
+    width: 100vw;
+  }
+  .field-screen,
+  .area-screen,
+  .battle-screen {
+    height: calc(100dvh - env(safe-area-inset-top, 0) - env(safe-area-inset-bottom, 0));
+  }
+  .world-map-canvas {
+    width: 100vw;
+    max-width: none;
+  }
+  .battle-screen canvas {
+    width: 100vw;
+    max-width: none;
+    height: calc(100dvh - 220px - env(safe-area-inset-top, 0) - env(safe-area-inset-bottom, 0));
+    aspect-ratio: auto;
+  }
+  .battle-ui {
+    margin-top: 0;
+    padding:
+      10px
+      max(12px, env(safe-area-inset-right, 12px))
+      calc(10px + env(safe-area-inset-bottom, 0))
+      max(12px, env(safe-area-inset-left, 12px));
+    border-right: 0;
+    border-left: 0;
+    border-bottom: 0;
+    border-radius: 0;
+  }
+  .turn-row {
+    margin-bottom: 6px;
+  }
+  .action-bar {
+    gap: 6px;
+  }
+  .action-bar button,
+  .item-target-action-bar button {
+    min-height: 44px;
+    padding: 10px 6px;
+  }
+  #messageBox {
+    min-height: 24px;
+  }
+  .level-up-banner {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    width: calc(100% - 24px);
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    transform: translate(-50%, -50%);
+  }
+  .level-up-banner.show {
+    transform: translate(-50%, -50%);
+  }
+  .level-up-stats {
+    width: 100%;
+  }
 }

@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Arc-Like-Game - Battle Screen Prototype</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -47,6 +47,34 @@
     </section>
     <section id="battleScreen" class="battle-screen" hidden>
       <canvas id="battle" width="600" height="550" aria-label="障害物のない16×16マスの戦闘マップ"></canvas>
+      <div id="selectedUnitHud" class="selected-unit-hud" aria-live="polite">
+        <div class="selected-unit-icon">
+          <span id="selectedUnitIconPortrait"></span>
+        </div>
+        <div class="selected-unit-main">
+          <div class="selected-unit-name-row">
+            <strong id="selectedUnitName"></strong>
+            <span id="selectedUnitLevel"></span>
+          </div>
+          <div class="selected-unit-vitals">
+            <span id="selectedUnitHp"></span>
+            <span id="selectedUnitSp"></span>
+          </div>
+        </div>
+        <div class="selected-unit-stats">
+          <span id="selectedUnitAtk"></span>
+          <span id="selectedUnitMgk"></span>
+          <span id="selectedUnitDef"></span>
+          <span id="selectedUnitSpd"></span>
+        </div>
+        <div class="selected-unit-bars">
+          <div class="selected-unit-bar hp-bar"><span id="selectedUnitHpBar"></span></div>
+          <div class="selected-unit-exp">
+            <span id="selectedUnitExp"></span>
+            <div class="selected-unit-bar exp-bar"><span id="selectedUnitExpBar"></span></div>
+          </div>
+        </div>
+      </div>
       <div id="introBanner" class="intro-banner" aria-live="polite" hidden></div>
       <div id="levelUpBanner" class="level-up-banner" aria-live="polite" hidden>
         <strong id="levelUpTitle">レベルアップ！</strong>

@@ -1,0 +1,12 @@
+{
+  "id": "grassland",
+  "name": "草原の訓練場",
+  "width": 16,
+  "height": 16,
+  "terrain": "grass",
+  "obstacles": [
+    { "x": 7, "y": 7, "type": "rock" },
+    { "x": 9, "y": 9, "type": "rock" },
+    { "x": 13, "y": 10, "type": "rock" }
+  ]
+}

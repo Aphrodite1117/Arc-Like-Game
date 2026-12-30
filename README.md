@@ -81,3 +81,26 @@ python3 -m http.server 8000
 ```
 
 停止するときはターミナルで `Ctrl + C` を押してください。
+
+## Androidアプリ
+
+Android版はCapacitorで構築しています。
+
+- 暫定アプリ識別子: `com.arc.likegame`
+- アプリ名: `Arc-Like-Game`
+- 主な出力: `android/app/build/outputs/apk/debug/app-debug.apk`
+
+依存関係をインストールします。
+
+```powershell
+npm install
+```
+
+Web資産をアプリへ同期し、デバッグAPKをビルドします。
+
+```powershell
+npm run sync
+npm run android:apk
+```
+
+ビルドにはNode.js、JDK 21、Android SDKを利用します。Android Studioを使用する場合は、`JAVA_HOME`にAndroid Studio付属JDKまたはJDK 21を設定し、`ANDROID_HOME`にAndroid SDKのパスを設定してください。

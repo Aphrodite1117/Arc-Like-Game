@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Arc-Like-Game</string>
+    <string name="title_activity_main">Arc-Like-Game</string>
+    <string name="package_name">com.arc.likegame</string>
+    <string name="custom_url_scheme">com.arc.likegame</string>
+</resources>

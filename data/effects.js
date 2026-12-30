@@ -2,7 +2,10 @@ window.GAME_EFFECT_COMMON = (() => {
   function parseIndex(text) {
     let entries;
     try {
-      entries = JSON.parse(String(text).replace(/^\uFEFF/, '').trim());
+      entries = JSON.parse(String(text)
+        .replace(/^\uFEFF/, '')
+        .replace(/^\s*\/\/.*$/gm, '')
+        .trim());
     } catch (error) {
       throw new Error(`エフェクトインデックスを解析できません: ${error.message}`);
     }
