@@ -1,0 +1,11 @@
+{
+  "id": "skill_heal",
+  "type": "heal",
+  "attackColor": "#9dffc0",
+  "impactColor": "#a9ffc7",
+  "textColor": "#baffcf",
+  "attackDuration": 1000,
+  "impactDuration": 1000,
+  "lunge": 0,
+  "impactRadius": 18
+}

@@ -1,0 +1,11 @@
+{
+  "id": "skill_fire",
+  "type": "ring",
+  "attackColor": "#ff8b49",
+  "impactColor": "#ffb15e",
+  "textColor": "#fff2bd",
+  "attackDuration": 1000,
+  "impactDuration": 1000,
+  "lunge": 0,
+  "impactRadius": 18
+}

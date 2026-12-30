@@ -1,0 +1,11 @@
+{
+  "id": "normal_slash",
+  "type": "slash",
+  "attackColor": "#fff2bd",
+  "impactColor": "#ff6f56",
+  "textColor": "#fff2bd",
+  "attackDuration": 280,
+  "impactDuration": 1000,
+  "lunge": 0.32,
+  "impactRadius": 18
+}

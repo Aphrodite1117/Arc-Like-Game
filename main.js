@@ -1,5 +1,38 @@
-(() => {
-  const itemTypes = new Set(['healing', 'battle_use', 'weapon', 'head_armor', 'body_armor', 'accessory']);
+(async () => {
+  async function loadImport(path, common, label) {
+    const response = await fetch(path);
+    if (!response.ok) {
+      throw new Error(`${label}の読み込みに失敗しました: ${response.status}`);
+    }
+    return common.parseImport(await response.text());
+  }
+
+  if (!window.GAME_EFFECT_COMMON) {
+    throw new Error('エフェクト共通処理が読み込まれていません');
+  }
+  if (!window.GAME_ITEM_COMMON) {
+    throw new Error('アイテム共通処理が読み込まれていません');
+  }
+  if (!window.GAME_SKILL_COMMON) {
+    throw new Error('スキル共通処理が読み込まれていません');
+  }
+
+  const effectIndexResponse = await fetch('./data/effect_import.txt');
+  if (!effectIndexResponse.ok) {
+    throw new Error(`エフェクトインデックスの読み込みに失敗しました: ${effectIndexResponse.status}`);
+  }
+  const effectIndex = window.GAME_EFFECT_COMMON.parseIndex(await effectIndexResponse.text());
+  const effectDefinitionsById = new Map();
+  for (const entry of effectIndex) {
+    const response = await fetch(`./data/effects/${entry.file}`);
+    if (!response.ok) {
+      throw new Error(`エフェクト定義の読み込みに失敗しました: ${entry.id}`);
+    }
+    effectDefinitionsById.set(entry.id, window.GAME_EFFECT_COMMON.parseDefinition(await response.text(), entry.id));
+  }
+  const itemDefinitions = await loadImport('./data/item_import.txt', window.GAME_ITEM_COMMON, 'アイテムインポート');
+  const skillDefinitions = await loadImport('./data/skill_import.txt', window.GAME_SKILL_COMMON, 'スキルインポート');
+
   const itemCategories = [
     { type: 'healing', label: '回復' },
     { type: 'battle_use', label: '戦闘用' },
@@ -8,81 +41,17 @@
     { type: 'body_armor', label: '防具(体)' },
     { type: 'accessory', label: '装飾品' }
   ];
-  if (!Array.isArray(window.GAME_ITEM_DEFINITIONS)) {
-    throw new Error('アイテム定義が読み込まれていません');
-  }
-  const itemDefinitionsByCode = new Map();
-  for (const item of window.GAME_ITEM_DEFINITIONS) {
-    const validEffect = item?.effect
-      && typeof item.effect === 'object'
-      && !Array.isArray(item.effect)
-      && typeof item.effect.operation === 'string'
-      && item.effect.operation.length > 0;
-    const validEffectValues = item?.effect?.operation === 'restore_hp'
-      ? item.effect.target === 'ally' && Number.isFinite(item.effect.amount) && item.effect.amount > 0
-      : item?.effect?.operation === 'damage_hp'
-        ? item.effect.target === 'enemy'
-          && Number.isFinite(item.effect.amount)
-          && item.effect.amount > 0
-          && Number.isInteger(item.effect.range)
-          && item.effect.range > 0
-        : true;
-    if (
-      !item
-      || typeof item.code !== 'string'
-      || item.code.length === 0
-      || typeof item.name !== 'string'
-      || item.name.length === 0
-      || !itemTypes.has(item.type)
-      || typeof item.canUseInBattle !== 'boolean'
-      || !validEffect
-      || !validEffectValues
-      || typeof item.description !== 'string'
-      || !Number.isInteger(item.purchasePrice)
-      || item.purchasePrice < 0
-      || !Number.isInteger(item.sellPrice)
-      || item.sellPrice < 0
-    ) {
-      throw new Error(`アイテム定義が不正です: ${item?.code || '(codeなし)'}`);
+  const itemDefinitionsByCode = window.GAME_ITEM_COMMON.buildMap(itemDefinitions);
+  const skillDefinitionsById = window.GAME_SKILL_COMMON.buildMap(skillDefinitions);
+  for (const item of itemDefinitions) {
+    if (item.effect?.operation === 'damage_hp'
+      && !effectDefinitionsById.has(item.effect.damageEffectId)) {
+      throw new Error(`アイテムのエフェクト定義がありません: ${item.effect.damageEffectId}`);
     }
-    if (itemDefinitionsByCode.has(item.code)) {
-      throw new Error(`アイテムコードが重複しています: ${item.code}`);
-    }
-    itemDefinitionsByCode.set(item.code, item);
   }
-  if (!Array.isArray(window.GAME_SKILL_DEFINITIONS)) {
-    throw new Error('スキル定義が読み込まれていません');
-  }
-  const skillDefinitionsById = new Map();
-  for (const skill of window.GAME_SKILL_DEFINITIONS) {
-    if (
-      !skill
-      || typeof skill.id !== 'string'
-      || !skill.id
-      || typeof skill.name !== 'string'
-      || !skill.name
-      || typeof skill.description !== 'string'
-      || !['ally', 'enemy'].includes(skill.target)
-      || !['restore_hp', 'damage_hp'].includes(skill.operation)
-      || !Number.isInteger(skill.range)
-      || skill.range < 1
-      || !Number.isInteger(skill.centerRange)
-      || skill.centerRange < 0
-      || !Number.isInteger(skill.spCost)
-      || skill.spCost < 1
-      || !Number.isFinite(skill.mgkMultiplier)
-      || skill.mgkMultiplier <= 0
-    ) {
-      throw new Error(`スキル定義が不正です: ${skill?.id || '(idなし)'}`);
-    }
-    if (skillDefinitionsById.has(skill.id)) {
-      throw new Error(`スキルIDが重複しています: ${skill.id}`);
-    }
-    skillDefinitionsById.set(skill.id, skill);
-  }
-  for (const requiredSkillId of ['heal', 'heat_magna']) {
-    if (!skillDefinitionsById.has(requiredSkillId)) {
-      throw new Error(`必要なスキル定義がありません: ${requiredSkillId}`);
+  for (const skill of skillDefinitions) {
+    if (!effectDefinitionsById.has(skill.effectId)) {
+      throw new Error(`スキルのエフェクト定義がありません: ${skill.effectId}`);
     }
   }
   const healingPotionCode = 'healing_potion';
@@ -233,6 +202,8 @@
     levelUpStats: null,
     levelUpCallback: null,
     combatEffect: null,
+    deathEffect: null,
+    defeatedUnitIds: new Set(),
     worldPlayer: { x: 82, y: 283 },
     worldContactSiteId: null,
     pendingEntryMapId: null,
@@ -362,7 +333,6 @@
   }
 
   function drawBattleMap() {
-    rect(0, 0, W, H, '#28382f');
     const horizon = ctx.createLinearGradient(0, 80, 0, 180);
     horizon.addColorStop(0, '#263831');
     horizon.addColorStop(1, '#40513a');
@@ -403,14 +373,25 @@
   }
 
   function drawHuman(u) {
-    if (u.hp <= 0) return;
+    const deathEffect = state.deathEffect;
+    if (u.hp <= 0 && !state.defeatedUnitIds.has(u.id) && deathEffect?.targetId !== u.id) return;
+    if (u.hp <= 0 && deathEffect?.targetId === u.id) {
+      const flashFrequency = 3 + deathEffect.progress * 13;
+      if (
+        deathEffect.progress >= 1
+        || Math.floor(deathEffect.progress * flashFrequency) % 2 !== 0
+      ) {
+        return;
+      }
+    }
     ensureVisualPosition(u);
     const effect = state.combatEffect;
     let renderX = u.renderX;
     let renderY = u.renderY;
     if (effect?.phase === 'attacking' && effect.attackerId === u.id) {
       const direction = FACING_VECTORS[u.facing] || FACING_VECTORS.up;
-      const lunge = Math.sin(effect.progress * Math.PI) * 0.32;
+      const lungeAmount = effect.effectData?.lunge ?? 0.32;
+      const lunge = Math.sin(effect.progress * Math.PI) * lungeAmount;
       renderX += direction.x * lunge;
       renderY += direction.y * lunge;
     }
@@ -481,10 +462,11 @@
 
     if (effect.phase === 'skill') {
       const center = unitPoint(effect.center.x, effect.center.y);
+      const effectData = effect.effectData;
       ctx.save();
       ctx.globalAlpha = 0.75;
-      ctx.strokeStyle = effect.operation === 'damage_hp' ? '#ff8b49' : '#9dffc0';
-      ctx.fillStyle = effect.operation === 'damage_hp' ? '#ffb15e' : '#a9ffc7';
+      ctx.strokeStyle = effectData?.attackColor || (effect.operation === 'damage_hp' ? '#ff8b49' : '#9dffc0');
+      ctx.fillStyle = effectData?.impactColor || (effect.operation === 'damage_hp' ? '#ffb15e' : '#a9ffc7');
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.arc(center.x, center.y - 12, 12 + effect.progress * effect.range * 9, 0, Math.PI * 2);
@@ -498,7 +480,7 @@
         const point = unitPoint(target.renderX ?? target.x, target.renderY ?? target.y);
         const label = effect.operation === 'restore_hp' ? `+${result.amount}` : `-${result.amount}`;
         text(label, point.x - 12, point.y - 34 - effect.progress * 15, 17,
-          effect.operation === 'restore_hp' ? '#baffcf' : '#fff2bd');
+          effectData?.textColor || (effect.operation === 'restore_hp' ? '#baffcf' : '#fff2bd'));
       }
       return;
     }
@@ -514,35 +496,52 @@
     if (effect.phase === 'attacking') {
       const centerX = attackerPoint.x + (targetPoint.x - attackerPoint.x) * 0.68;
       const centerY = attackerPoint.y + (targetPoint.y - attackerPoint.y) * 0.68 - 18;
-      const angle = Math.atan2(targetPoint.y - attackerPoint.y, targetPoint.x - attackerPoint.x);
-      const perpendicularX = -Math.sin(angle);
-      const perpendicularY = Math.cos(angle);
       ctx.save();
       ctx.globalAlpha = 1 - effect.progress * 0.35;
-      ctx.strokeStyle = '#fff2bd';
-      ctx.lineWidth = 4;
-      ctx.lineCap = 'round';
-      ctx.shadowColor = '#f2b83d';
-      ctx.shadowBlur = 10;
-      ctx.beginPath();
-      ctx.moveTo(centerX - perpendicularX * 13, centerY - perpendicularY * 13);
-      ctx.lineTo(centerX + perpendicularX * 13, centerY + perpendicularY * 13);
-      ctx.stroke();
+      if (effect.effectData?.type === 'projectile') {
+        ctx.fillStyle = effect.effectData.attackColor;
+        ctx.shadowColor = effect.effectData.attackColor;
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(
+          attackerPoint.x + (targetPoint.x - attackerPoint.x) * effect.progress,
+          attackerPoint.y - 18 + (targetPoint.y - attackerPoint.y) * effect.progress,
+          5 + Math.sin(effect.progress * Math.PI) * 3,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+      } else {
+        const angle = Math.atan2(targetPoint.y - attackerPoint.y, targetPoint.x - attackerPoint.x);
+        const perpendicularX = -Math.sin(angle);
+        const perpendicularY = Math.cos(angle);
+        ctx.strokeStyle = effect.effectData?.attackColor || '#fff2bd';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.shadowColor = effect.effectData?.attackColor || '#f2b83d';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.moveTo(centerX - perpendicularX * 13, centerY - perpendicularY * 13);
+        ctx.lineTo(centerX + perpendicularX * 13, centerY + perpendicularY * 13);
+        ctx.stroke();
+      }
       ctx.restore();
       return;
     }
 
     if (effect.phase === 'impact') {
       const progress = effect.progress;
+      const impactRadius = effect.effectData?.impactRadius ?? 18;
       ctx.save();
       ctx.globalAlpha = 1 - progress;
-      ctx.strokeStyle = '#ff6f56';
+      ctx.strokeStyle = effect.effectData?.impactColor || '#ff6f56';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(targetPoint.x, targetPoint.y - 18, 10 + progress * 18, 0, Math.PI * 2);
+      ctx.arc(targetPoint.x, targetPoint.y - 18, 10 + progress * impactRadius, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
-      text(`-${effect.damage}`, targetPoint.x - 12, targetPoint.y - 39 - progress * 16, 17, '#fff2bd');
+      text(`-${effect.damage}`, targetPoint.x - 12, targetPoint.y - 39 - progress * 16, 17,
+        effect.effectData?.textColor || '#fff2bd');
     }
   }
 
@@ -565,8 +564,15 @@
     rect(51, 485, 17, 9, '#34251d');
     rect(53, 497, 3, 3, '#161616');
     rect(63, 497, 3, 3, '#161616');
-    text(u.name, 88, 503, 21, '#eee');
-    text(u.team === 'ally' ? `Lv ${u.level}` : 'Lv --', 160, 503, 12, '#bdbdbd');
+    let nameSize = 21;
+    ctx.font = `bold ${nameSize}px monospace`;
+    while (ctx.measureText(u.name).width > 122 && nameSize > 14) {
+      nameSize -= 1;
+      ctx.font = `bold ${nameSize}px monospace`;
+    }
+    text(u.name, 88, 503, nameSize, '#eee');
+    const nameWidth = ctx.measureText(u.name).width;
+    text(u.team === 'ally' ? `Lv ${u.level}` : 'Lv --', 88 + nameWidth + 8, 503, 12, '#bdbdbd');
     text(`HP ${u.hp}/${u.maxHp}`, 90, 519, 14, '#ddd');
     text(`SP ${u.sp}/${u.maxSp}`, 90, 537, 14, '#b8dafa');
     text(`ATK ${u.attack}`, 220, 521, 13, '#eee');
@@ -606,12 +612,11 @@
     }
 
     if (selectingSkill) {
-      if (!state.skillCenter) {
-        for (const cell of getSkillCenterTiles(active, selectedSkill)) {
-          const [x, y] = cell.split(',').map(Number);
-          drawTileOverlay(x, y, 'rgba(80, 190, 255, 0.4)');
-        }
-      } else {
+      for (const cell of getSkillCenterTiles(active, selectedSkill)) {
+        const [x, y] = cell.split(',').map(Number);
+        drawTileOverlay(x, y, 'rgba(80, 190, 255, 0.4)');
+      }
+      if (state.skillCenter) {
         for (let x = 0; x < MAP_DATA.width; x += 1) {
           for (let y = 0; y < MAP_DATA.height; y += 1) {
             if (manhattan({ x, y }, state.skillCenter) > selectedSkill.range) continue;
@@ -689,6 +694,14 @@
     ctx.clip();
     ctx.translate(camera.offsetX, camera.offsetY);
     ctx.scale(camera.scale, camera.scale);
+    rect(-2400, -1600, 5400, 3600, '#1e3526');
+    for (let y = -1500; y < 1900; y += 62) {
+      for (let x = -2300 + (Math.floor(y / 62) % 2) * 34; x < 2900; x += 68) {
+        rect(x - 3, y - 8, 7, 26, '#17251c');
+        polygon([[x - 14, y - 8], [x, y - 28], [x + 14, y - 8]], '#31563a');
+        polygon([[x - 11, y + 3], [x, y - 16], [x + 11, y + 3]], '#3c6845');
+      }
+    }
     drawBattleMap();
     drawActionHints();
     [...units].sort((a, b) => (a.x + a.y) - (b.x + b.y)).forEach(drawHuman);
@@ -1400,6 +1413,7 @@
     ui.skillInventoryDialog.hidden = true;
     beginUnitTurn(next);
     selected = next.id;
+    state.animationLock = next.team === 'enemy';
     updateTurnInfo();
     draw();
 
@@ -1516,6 +1530,8 @@
     state.camera = { scale: 1, offsetX: 0, offsetY: 0 };
     state.pendingBounty = 0;
     state.combatEffect = null;
+    state.deathEffect = null;
+    state.defeatedUnitIds = new Set();
     state.resultShown = false;
     selected = null;
     ui.resultScreen.hidden = true;
@@ -1557,11 +1573,10 @@
   }
 
   function getSkillCenterTiles(unit, skill) {
-    const [startX, startY] = (state.movementOrigin || `${unit.x},${unit.y}`).split(',').map(Number);
-    return new Set(getMovementPaths(unit, startX, startY, skill.centerRange).keys());
+    return new Set(getMovementPaths(unit, unit.x, unit.y, skill.centerRange, true).keys());
   }
 
-  function getMovementPaths(unit, startX = unit.x, startY = unit.y, maxDistance = unit.moveRange) {
+  function getMovementPaths(unit, startX = unit.x, startY = unit.y, maxDistance = unit.moveRange, ignoreUnits = false) {
     const startKey = `${startX},${startY}`;
     const paths = new Map([[startKey, []]]);
     const queue = [{ x: startX, y: startY }];
@@ -1584,7 +1599,7 @@
         const key = `${x},${y}`;
         if (paths.has(key)) continue;
         const occupant = getUnitAt(x, y);
-        if (occupant && occupant.id !== unit.id) continue;
+        if (!ignoreUnits && occupant && occupant.id !== unit.id) continue;
         paths.set(key, [...currentPath, { x, y }]);
         queue.push({ x, y });
       }
@@ -1615,15 +1630,43 @@
     });
   }
 
+  function animateDeathEffect(target, duration = 2000) {
+    const effect = { targetId: target.id, progress: 0 };
+    state.deathEffect = effect;
+    const startTime = performance.now();
+    return new Promise((resolve) => {
+      const step = (now) => {
+        if (state.deathEffect !== effect) {
+          resolve();
+          return;
+        }
+        effect.progress = Math.min((now - startTime) / duration, 1);
+        draw();
+        if (effect.progress < 1) {
+          requestAnimationFrame(step);
+        } else {
+          state.deathEffect = null;
+          state.defeatedUnitIds.delete(target.id);
+          draw();
+          resolve();
+        }
+      };
+      requestAnimationFrame(step);
+    });
+  }
+
   function wait(duration) {
     return new Promise((resolve) => setTimeout(resolve, duration));
   }
 
-  function performDamageAction(attacker, target, damage, actionLabel, onComplete) {
+  function performDamageAction(attacker, target, damage, actionLabel, effectId, onComplete) {
     const cameraBeforeAttack = { ...getCameraTransform() };
     const focusX = (attacker.x + target.x + 1) / 2;
     const focusY = (attacker.y + target.y + 1) / 2;
     const zoom = Math.max(cameraBeforeAttack.scale * 1.35, 1.7);
+    const effectData = effectDefinitionsById.get(effectId) || effectDefinitionsById.get('normal_slash');
+    const attackDuration = effectData?.attackDuration ?? 280;
+    const impactDuration = effectData?.impactDuration ?? 1000;
     state.animationLock = true;
     setMessage(actionLabel);
     updateTurnInfo();
@@ -1635,17 +1678,17 @@
         targetId: target.id,
         phase: 'attacking',
         progress: 0,
-        damage: 0
+        damage: 0,
+        effectData
       };
-      await animateCombatEffect(280);
+      await animateCombatEffect(attackDuration);
 
       const dealt = Math.min(damage, target.hp);
       target.hp = Math.max(0, target.hp - dealt);
-      let levelUp = null;
+      const defeatedEnemy = target.hp <= 0 && target.team === 'enemy';
       if (target.hp <= 0 && target.team === 'enemy') {
+        state.defeatedUnitIds.add(target.id);
         state.pendingBounty += target.bounty;
-        levelUp = grantExperience(attacker, target.expReward);
-        setMessage(`${target.name} を倒した！ ${attacker.name} は ${target.expReward} EXPを獲得`);
       } else {
         setMessage(`${actionLabel} ${target.name}に ${dealt} ダメージ`);
       }
@@ -1655,21 +1698,36 @@
         targetId: target.id,
         phase: 'impact',
         progress: 0,
-        damage: dealt
+        damage: dealt,
+        effectData
       };
       updateTurnInfo();
       draw();
-      await animateCombatEffect(1000);
+      await animateCombatEffect(impactDuration);
 
       state.combatEffect = null;
       draw();
+      if (defeatedEnemy) {
+        state.focusId = target.id;
+        await animateCamera(getCameraAt(target.x + 0.5, target.y + 0.5, 1.7), 300);
+        setMessage(`${target.name} を倒した！`);
+        await animateDeathEffect(target, 2000);
+
+        const levelUp = grantExperience(attacker, target.expReward);
+        setMessage(`${attacker.name} は ${target.expReward} EXPを獲得`);
+        if (levelUp.levelsGained > 0) {
+          state.focusId = attacker.id;
+          await animateCamera(getCameraAt(attacker.x + 0.5, attacker.y + 0.5, 1.7), 300);
+          showLevelUp(attacker, levelUp, onComplete);
+          return;
+        }
+      }
+
       await animateCamera(cameraBeforeAttack, 300);
       state.camera = null;
       draw();
-      await wait(1000);
-
-      if (levelUp?.levelsGained > 0) showLevelUp(attacker, levelUp, onComplete);
-      else if (onComplete) onComplete();
+      await wait(300);
+      if (onComplete) onComplete();
     };
     run();
   }
@@ -1692,10 +1750,7 @@
 
     user.sp -= skill.spCost;
     const results = targets.map((target) => {
-      const power = Math.max(1, Math.floor(user.mgk * skill.mgkMultiplier));
-      const amount = skill.operation === 'restore_hp'
-        ? Math.min(power, target.maxHp - target.hp)
-        : Math.min(power, target.hp);
+      const amount = window.GAME_SKILL_COMMON.calculateAmount(user, skill, target);
       return { id: target.id, amount };
     });
     const cameraBeforeSkill = { ...getCameraTransform() };
@@ -1708,6 +1763,7 @@
       await animateCamera(getCameraAt(center.x + 0.5, center.y + 0.5, zoom), 300);
       await wait(240);
       let totalExp = 0;
+      const defeatedEnemies = [];
       for (const result of results) {
         const target = units.find((unit) => unit.id === result.id);
         if (!target) continue;
@@ -1716,17 +1772,15 @@
         } else {
           target.hp = Math.max(0, target.hp - result.amount);
           if (target.hp <= 0 && target.team === 'enemy') {
+            state.defeatedUnitIds.add(target.id);
             state.pendingBounty += target.bounty;
             totalExp += target.expReward;
+            defeatedEnemies.push(target);
           }
         }
       }
 
-      let levelUp = null;
-      if (totalExp > 0) {
-        levelUp = grantExperience(user, totalExp);
-        setMessage(`${skill.name}で敵を倒した！ ${user.name} は ${totalExp} EXPを獲得`);
-      } else {
+      if (totalExp <= 0) {
         const totalAmount = results.reduce((sum, result) => sum + result.amount, 0);
         setMessage(skill.operation === 'restore_hp'
           ? `${skill.name}！ 味方のHPが合計${totalAmount}回復`
@@ -1739,20 +1793,40 @@
         center,
         range: skill.range,
         results,
+        effectData: effectDefinitionsById.get(skill.effectId),
         progress: 0
       };
       updateTurnInfo();
       draw();
-      await animateCombatEffect(1000);
+      await animateCombatEffect(effectDefinitionsById.get(skill.effectId)?.attackDuration ?? 1000);
       state.combatEffect = null;
       draw();
+
+      for (const defeated of defeatedEnemies) {
+        state.focusId = defeated.id;
+        await animateCamera(getCameraAt(defeated.x + 0.5, defeated.y + 0.5, 1.7), 300);
+        setMessage(`${defeated.name} を倒した！`);
+        await animateDeathEffect(defeated, 2000);
+      }
+
+      let levelUp = null;
+      if (totalExp > 0) {
+        levelUp = grantExperience(user, totalExp);
+        setMessage(`${skill.name}で敵を倒した！ ${user.name} は ${totalExp} EXPを獲得`);
+      }
+
+      if (levelUp?.levelsGained > 0) {
+        state.focusId = user.id;
+        await animateCamera(getCameraAt(user.x + 0.5, user.y + 0.5, 1.7), 300);
+        showLevelUp(user, levelUp, onComplete);
+        return;
+      }
+
       await animateCamera(cameraBeforeSkill, 300);
       state.camera = null;
       draw();
-      await wait(1000);
-
-      if (levelUp?.levelsGained > 0) showLevelUp(user, levelUp, onComplete);
-      else if (onComplete) onComplete();
+      await wait(300);
+      if (onComplete) onComplete();
     };
     run();
     return true;
@@ -1771,7 +1845,14 @@
       return;
     }
     const damage = Math.max(1, attacker.attack - target.defense + Math.floor(Math.random() * 3));
-    performDamageAction(attacker, target, damage, `${attacker.name} の攻撃！`, onComplete);
+    performDamageAction(
+      attacker,
+      target,
+      damage,
+      `${attacker.name} の攻撃！`,
+      'normal_slash',
+      onComplete
+    );
   }
 
   function grantExperience(unit, amount) {
@@ -1885,6 +1966,7 @@
     state.levelUpStats = null;
     ui.levelUpBanner.classList.remove('show');
     ui.levelUpBanner.hidden = true;
+    state.camera = null;
     draw();
     const onComplete = state.levelUpCallback;
     state.levelUpCallback = null;
@@ -1915,6 +1997,7 @@
         target,
         item.effect.amount,
         `${user.name} は ${item.name}を使った！`,
+        item.effect.damageEffectId,
         onComplete
       );
       return true;
@@ -2109,7 +2192,7 @@
     animateUnitMove(active, x, y, () => {
       selected = active.id;
       state.animationLock = false;
-      setMessage(`${active.name} の移動位置を設定しました。対象を選ぶか待機するまで変更できます`);
+      setMessage('');
       updateTurnInfo();
       draw();
     });

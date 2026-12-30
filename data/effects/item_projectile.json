@@ -1,0 +1,11 @@
+{
+  "id": "item_projectile",
+  "type": "projectile",
+  "attackColor": "#ffd65a",
+  "impactColor": "#ff9b45",
+  "textColor": "#fff2bd",
+  "attackDuration": 420,
+  "impactDuration": 850,
+  "lunge": 0.12,
+  "impactRadius": 24
+}

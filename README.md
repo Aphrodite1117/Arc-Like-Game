@@ -31,11 +31,11 @@ HTML/CSS/JavaScriptで作成した、タクティカルRPGの戦闘プロトタ�
 - 戦闘結果画面での経験値・レベルアップ数・賞金の表示
 - 再戦時も維持される味方の成長と所持金
 - ワールドマップの自由移動、街・ダンジョン入口・戦闘地点の接触判定
-- [data/skills.js](./data/skills.js)で定義する範囲スキルと、HP下へのSP表示
+- [data/skill_import.txt](./data/skill_import.txt)で定義する範囲スキルと、[data/skills.js](./data/skills.js)の共通処理、HP下へのSP表示
 
 ## アイテム定義
 
-アイテムの基本データは [`data/items.js`](./data/items.js) で編集できます。各アイテムは次の項目を持ちます。
+アイテムの基本データは [`data/item_import.txt`](./data/item_import.txt) で管理します。[`data/items.js`](./data/items.js) はインポート解析、定義検証、共通効果処理のみを提供します。各アイテムは次の項目を持ちます。
 
 - `code`: アイテムコード（一意）
 - `name`: アイテム名
@@ -48,6 +48,14 @@ HTML/CSS/JavaScriptで作成した、タクティカルRPGの戦闘プロトタ�
 
 各味方は定義済みのアイテムをそれぞれ10個ずつ所持して戦闘を開始します。「アイテム」から種別タブを選び、使用可能なアイテムを選びます。使用不可または所持数0のアイテムは選択できません。回復薬は味方1人を最大10回復します。攻撃玉と爆弾を選ぶと射程内のマスが表示され、「使用」「戻る」ボタンに切り替わります。射程内の敵を選択して「使用」を押すと10ダメージを与え、「戻る」でアイテム選択に戻ります。アイテム使用後は通常攻撃と同様にターンが進みます。
 販売価格と売値は仮設定です。
+
+ダメージエフェクトは [`data/effects/`](./data/effects) のJSONで管理します。[`data/effect_import.txt`](./data/effect_import.txt) がエフェクトIDとファイルを紐付けます。アイテムの攻撃効果には `damageEffectId`、スキルには `effectId` を指定できます。
+
+アイテム定義の編集対象は [`data/item_import.txt`](./data/item_import.txt) です。ファイルはアイテム配列のJSON形式で、インポート時に項目・効果・重複コードを検証します。
+
+## スキル定義
+
+スキル定義は [`data/skill_import.txt`](./data/skill_import.txt) で管理します。[`data/skills.js`](./data/skills.js) はインポート解析、定義検証、効果量の共通計算を担当します。
 
 ## 操作方法
 

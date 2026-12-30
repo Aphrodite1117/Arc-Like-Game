@@ -1,0 +1,6 @@
+[
+  { "id": "normal_slash", "file": "normal_slash.json" },
+  { "id": "item_projectile", "file": "item_projectile.json" },
+  { "id": "skill_fire", "file": "skill_fire.json" },
+  { "id": "skill_heal", "file": "skill_heal.json" }
+]
