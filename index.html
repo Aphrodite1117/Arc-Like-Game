@@ -8,43 +8,118 @@
 </head>
 <body>
   <main class="stage-wrap">
-    <canvas id="battle" width="600" height="600" aria-label="障害物のない16×16マスの戦闘マップ"></canvas>
-    <div id="introBanner" class="intro-banner" aria-live="polite" hidden></div>
-    <div id="levelUpBanner" class="level-up-banner" aria-live="polite" hidden>
-      <strong id="levelUpTitle">レベルアップ！</strong>
-      <div id="levelUpMessage"></div>
-      <span id="levelUpPrompt"></span>
-    </div>
-    <div class="battle-ui">
-      <div class="turn-row">
-        <div id="turnLabel">Round 1</div>
-        <div id="phaseLabel">味方のターン</div>
-      </div>
-      <div class="action-bar">
-        <button id="attackBtn" type="button">攻撃</button>
-        <button id="itemBtn" type="button">アイテム(3)</button>
-        <button id="waitBtn" type="button">待機</button>
-      </div>
-      <div id="messageBox">味方のターン</div>
-    </div>
-    <div class="help">移動範囲内のマスをタップして位置を調整。攻撃対象・アイテム対象の選択または待機で行動を確定します</div>
-    <section id="resultScreen" class="result-screen" role="dialog" aria-modal="true" aria-labelledby="resultTitle" hidden>
-      <div class="result-panel">
-        <h1 id="resultTitle"></h1>
-        <h2>味方の獲得経験値</h2>
-        <div class="result-table-wrap">
-          <table>
-            <thead>
-              <tr><th>キャラクター</th><th>獲得EXP</th><th>レベルアップ</th><th>現在レベル</th></tr>
-            </thead>
-            <tbody id="resultRows"></tbody>
-          </table>
+    <section id="fieldScreen" class="field-screen" aria-labelledby="fieldTitle">
+      <header class="field-header" hidden>
+        <p class="eyebrow">FIELD MAP</p>
+        <h1 id="fieldTitle">ワールドマップ</h1>
+      </header>
+      <div class="world-map-wrap">
+        <canvas id="worldMap" class="world-map-canvas" width="600" height="550" aria-label="プレイヤーを操作して移動するワールドマップ"></canvas>
+        <div id="virtualJoystick" class="virtual-joystick" role="application" aria-label="ぷにコン型の移動スティック">
+          <div class="joystick-base"><div id="joystickKnob" class="joystick-knob"></div></div>
         </div>
-        <p id="resultGold"></p>
-        <button id="replayBtn" type="button">もう一度戦う</button>
+      </div>
+      <div class="field-location" hidden>
+        <h2 id="locationTitle">ワールドマップ</h2>
+        <p id="fieldMessage" aria-live="polite">移動を開始してください。</p>
+      </div>
+      <div id="mapEntryDialog" class="map-entry-dialog" role="dialog" aria-modal="true" aria-labelledby="entryMapName" hidden>
+        <div class="map-entry-panel">
+          <p class="eyebrow">AREA</p>
+          <h2 id="entryMapName"></h2>
+          <p id="entryMapDescription"></p>
+          <p id="entryMapNotice"></p>
+          <div class="entry-actions">
+            <button id="enterMapButton" type="button">はい、入る</button>
+            <button id="cancelMapButton" type="button">いいえ</button>
+          </div>
+        </div>
       </div>
     </section>
+    <section id="areaScreen" class="area-screen" hidden>
+      <header class="field-header" hidden>
+        <p class="eyebrow">AREA MAP</p>
+        <h1 id="areaTitle"></h1>
+      </header>
+      <div class="area-placeholder" aria-hidden="true"></div>
+      <p id="areaDescription" hidden></p>
+      <button id="backToWorldButton" type="button">ワールドマップへ戻る</button>
+    </section>
+    <section id="battleScreen" class="battle-screen" hidden>
+      <canvas id="battle" width="600" height="550" aria-label="障害物のない16×16マスの戦闘マップ"></canvas>
+      <div id="introBanner" class="intro-banner" aria-live="polite" hidden></div>
+      <div id="levelUpBanner" class="level-up-banner" aria-live="polite" hidden>
+        <strong id="levelUpTitle">レベルアップ！</strong>
+        <div id="levelUpMessage"></div>
+        <span id="levelUpPrompt"></span>
+      </div>
+      <div class="battle-ui">
+        <div class="turn-row">
+          <div id="turnLabel">Round 1</div>
+          <div id="phaseLabel">味方のターン</div>
+        </div>
+        <div class="action-bar">
+          <button id="attackBtn" type="button">攻撃</button>
+          <button id="itemBtn" type="button">アイテム</button>
+          <button id="skillBtn" type="button">スキル</button>
+          <button id="waitBtn" type="button">待機</button>
+        </div>
+        <div id="itemTargetActionBar" class="item-target-action-bar" hidden>
+          <button id="useItemActionBtn" type="button">使用</button>
+          <button id="backFromItemTargetBtn" type="button">戻る</button>
+        </div>
+        <div id="skillTargetActionBar" class="item-target-action-bar" hidden>
+          <button id="activateSkillBtn" type="button">発動</button>
+          <button id="backFromSkillTargetBtn" type="button">戻る</button>
+        </div>
+        <div id="messageBox">味方のターン</div>
+      </div>
+      <div class="help">移動可能マスをタップして位置を調整。スキルは青い範囲から中心点を選んで「発動」します</div>
+      <section id="itemInventoryDialog" class="item-inventory-dialog" role="dialog" aria-modal="true" aria-labelledby="itemInventoryTitle" hidden>
+        <div class="item-inventory-panel">
+          <header class="item-inventory-header">
+            <div>
+              <h2 id="itemInventoryTitle">所持アイテム</h2>
+              <p id="itemInventoryOwner"></p>
+            </div>
+            <button id="closeItemInventoryBtn" type="button">閉じる</button>
+          </header>
+          <div id="itemCategoryTabs" class="item-category-tabs" role="tablist" aria-label="アイテム種別"></div>
+          <div id="itemInventoryList" class="item-inventory-list"></div>
+        </div>
+      </section>
+      <section id="skillInventoryDialog" class="item-inventory-dialog" role="dialog" aria-modal="true" aria-labelledby="skillInventoryTitle" hidden>
+        <div class="item-inventory-panel skill-inventory-panel">
+          <header class="item-inventory-header">
+            <div>
+              <h2 id="skillInventoryTitle">スキル</h2>
+              <p id="skillInventoryOwner"></p>
+            </div>
+            <button id="closeSkillInventoryBtn" type="button">閉じる</button>
+          </header>
+          <div id="skillInventoryList" class="item-inventory-list"></div>
+        </div>
+      </section>
+      <section id="resultScreen" class="result-screen" role="dialog" aria-modal="true" aria-labelledby="resultTitle" hidden>
+        <div class="result-panel">
+          <h1 id="resultTitle"></h1>
+          <h2>味方の獲得経験値</h2>
+          <div class="result-table-wrap">
+            <table>
+              <thead>
+                <tr><th>キャラクター</th><th>獲得EXP</th><th>レベルアップ</th><th>現在レベル</th></tr>
+              </thead>
+              <tbody id="resultRows"></tbody>
+            </table>
+          </div>
+          <p id="resultGold"></p>
+          <button id="returnFieldBtn" type="button">フィールドへ戻る</button>
+        </div>
+      </section>
+    </section>
   </main>
+  <script src="data/items.js"></script>
+  <script src="data/skills.js"></script>
   <script src="main.js"></script>
 </body>
 </html>

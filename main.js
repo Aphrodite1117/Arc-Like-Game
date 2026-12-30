@@ -1,8 +1,108 @@
 (() => {
+  const itemTypes = new Set(['healing', 'battle_use', 'weapon', 'head_armor', 'body_armor', 'accessory']);
+  const itemCategories = [
+    { type: 'healing', label: '回復' },
+    { type: 'battle_use', label: '戦闘用' },
+    { type: 'weapon', label: '武器' },
+    { type: 'head_armor', label: '防具(頭)' },
+    { type: 'body_armor', label: '防具(体)' },
+    { type: 'accessory', label: '装飾品' }
+  ];
+  if (!Array.isArray(window.GAME_ITEM_DEFINITIONS)) {
+    throw new Error('アイテム定義が読み込まれていません');
+  }
+  const itemDefinitionsByCode = new Map();
+  for (const item of window.GAME_ITEM_DEFINITIONS) {
+    const validEffect = item?.effect
+      && typeof item.effect === 'object'
+      && !Array.isArray(item.effect)
+      && typeof item.effect.operation === 'string'
+      && item.effect.operation.length > 0;
+    const validEffectValues = item?.effect?.operation === 'restore_hp'
+      ? item.effect.target === 'ally' && Number.isFinite(item.effect.amount) && item.effect.amount > 0
+      : item?.effect?.operation === 'damage_hp'
+        ? item.effect.target === 'enemy'
+          && Number.isFinite(item.effect.amount)
+          && item.effect.amount > 0
+          && Number.isInteger(item.effect.range)
+          && item.effect.range > 0
+        : true;
+    if (
+      !item
+      || typeof item.code !== 'string'
+      || item.code.length === 0
+      || typeof item.name !== 'string'
+      || item.name.length === 0
+      || !itemTypes.has(item.type)
+      || typeof item.canUseInBattle !== 'boolean'
+      || !validEffect
+      || !validEffectValues
+      || typeof item.description !== 'string'
+      || !Number.isInteger(item.purchasePrice)
+      || item.purchasePrice < 0
+      || !Number.isInteger(item.sellPrice)
+      || item.sellPrice < 0
+    ) {
+      throw new Error(`アイテム定義が不正です: ${item?.code || '(codeなし)'}`);
+    }
+    if (itemDefinitionsByCode.has(item.code)) {
+      throw new Error(`アイテムコードが重複しています: ${item.code}`);
+    }
+    itemDefinitionsByCode.set(item.code, item);
+  }
+  if (!Array.isArray(window.GAME_SKILL_DEFINITIONS)) {
+    throw new Error('スキル定義が読み込まれていません');
+  }
+  const skillDefinitionsById = new Map();
+  for (const skill of window.GAME_SKILL_DEFINITIONS) {
+    if (
+      !skill
+      || typeof skill.id !== 'string'
+      || !skill.id
+      || typeof skill.name !== 'string'
+      || !skill.name
+      || typeof skill.description !== 'string'
+      || !['ally', 'enemy'].includes(skill.target)
+      || !['restore_hp', 'damage_hp'].includes(skill.operation)
+      || !Number.isInteger(skill.range)
+      || skill.range < 1
+      || !Number.isInteger(skill.centerRange)
+      || skill.centerRange < 0
+      || !Number.isInteger(skill.spCost)
+      || skill.spCost < 1
+      || !Number.isFinite(skill.mgkMultiplier)
+      || skill.mgkMultiplier <= 0
+    ) {
+      throw new Error(`スキル定義が不正です: ${skill?.id || '(idなし)'}`);
+    }
+    if (skillDefinitionsById.has(skill.id)) {
+      throw new Error(`スキルIDが重複しています: ${skill.id}`);
+    }
+    skillDefinitionsById.set(skill.id, skill);
+  }
+  for (const requiredSkillId of ['heal', 'heat_magna']) {
+    if (!skillDefinitionsById.has(requiredSkillId)) {
+      throw new Error(`必要なスキル定義がありません: ${requiredSkillId}`);
+    }
+  }
+  const healingPotionCode = 'healing_potion';
+  const healingPotionDefinition = itemDefinitionsByCode.get(healingPotionCode);
+  if (
+    !healingPotionDefinition
+    || healingPotionDefinition.type !== 'healing'
+    || healingPotionDefinition.effect.operation !== 'restore_hp'
+    || !Number.isFinite(healingPotionDefinition.effect.amount)
+    || healingPotionDefinition.effect.amount < 0
+  ) {
+    throw new Error('回復薬のアイテム定義が不正です');
+  }
+
   const canvas = document.getElementById('battle');
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
-  const W = 600, H = 600;
+  const worldMapCanvas = document.getElementById('worldMap');
+  const worldCtx = worldMapCanvas.getContext('2d');
+  const W = 600, H = 550;
   const MAP_DATA = {
     name: '草原の訓練場',
     width: 16,
@@ -10,13 +110,42 @@
     terrain: Array.from({ length: 16 }, () => Array(16).fill('grass')),
     obstacles: []
   };
+  const FACING_VECTORS = {
+    up: { x: 0, y: -1 },
+    right: { x: 1, y: 0 },
+    down: { x: 0, y: 1 },
+    left: { x: -1, y: 0 }
+  };
+  const FACING_ARROWS = { up: '↑', right: '→', down: '↓', left: '←' };
 
   const ui = {
+    fieldScreen: document.getElementById('fieldScreen'),
+    worldMapWrap: document.querySelector('.world-map-wrap'),
+    virtualJoystick: document.getElementById('virtualJoystick'),
+    joystickBase: document.querySelector('.joystick-base'),
+    joystickKnob: document.getElementById('joystickKnob'),
+    mapEntryDialog: document.getElementById('mapEntryDialog'),
+    entryMapName: document.getElementById('entryMapName'),
+    entryMapDescription: document.getElementById('entryMapDescription'),
+    entryMapNotice: document.getElementById('entryMapNotice'),
+    enterMapButton: document.getElementById('enterMapButton'),
+    cancelMapButton: document.getElementById('cancelMapButton'),
+    locationTitle: document.getElementById('locationTitle'),
+    fieldMessage: document.getElementById('fieldMessage'),
+    battleScreen: document.getElementById('battleScreen'),
     turnLabel: document.getElementById('turnLabel'),
     phaseLabel: document.getElementById('phaseLabel'),
     attackBtn: document.getElementById('attackBtn'),
     itemBtn: document.getElementById('itemBtn'),
+    skillBtn: document.getElementById('skillBtn'),
     waitBtn: document.getElementById('waitBtn'),
+    actionBar: document.querySelector('.action-bar'),
+    itemTargetActionBar: document.getElementById('itemTargetActionBar'),
+    useItemActionBtn: document.getElementById('useItemActionBtn'),
+    backFromItemTargetBtn: document.getElementById('backFromItemTargetBtn'),
+    skillTargetActionBar: document.getElementById('skillTargetActionBar'),
+    activateSkillBtn: document.getElementById('activateSkillBtn'),
+    backFromSkillTargetBtn: document.getElementById('backFromSkillTargetBtn'),
     messageBox: document.getElementById('messageBox'),
     introBanner: document.getElementById('introBanner'),
     levelUpBanner: document.getElementById('levelUpBanner'),
@@ -27,13 +156,68 @@
     resultTitle: document.getElementById('resultTitle'),
     resultRows: document.getElementById('resultRows'),
     resultGold: document.getElementById('resultGold'),
-    replayBtn: document.getElementById('replayBtn')
+    returnFieldBtn: document.getElementById('returnFieldBtn'),
+    itemInventoryDialog: document.getElementById('itemInventoryDialog'),
+    itemInventoryOwner: document.getElementById('itemInventoryOwner'),
+    itemCategoryTabs: document.getElementById('itemCategoryTabs'),
+    itemInventoryList: document.getElementById('itemInventoryList'),
+    closeItemInventoryBtn: document.getElementById('closeItemInventoryBtn'),
+    skillInventoryDialog: document.getElementById('skillInventoryDialog'),
+    skillInventoryOwner: document.getElementById('skillInventoryOwner'),
+    skillInventoryList: document.getElementById('skillInventoryList'),
+    closeSkillInventoryBtn: document.getElementById('closeSkillInventoryBtn'),
+    areaScreen: document.getElementById('areaScreen'),
+    areaTitle: document.getElementById('areaTitle'),
+    areaDescription: document.getElementById('areaDescription'),
+    backToWorldButton: document.getElementById('backToWorldButton')
   };
+
+  const fieldMaps = [
+    {
+      id: 'starter-town',
+      name: '始まりの街',
+      type: 'town',
+      description: '人々が暮らす小さな街。ここでは戦闘は発生しません。',
+      encounterOnEntry: false
+    },
+    {
+      id: 'grassland',
+      name: '草原の訓練場',
+      type: 'battle',
+      description: 'ワールドマップ北東にある草原。近づくと戦闘が始まります。',
+      encounterOnEntry: true
+    },
+    {
+      id: 'old-cave',
+      name: '古びた洞窟の入口',
+      type: 'dungeon',
+      description: '洞窟へ続く入口。現在は探索準備中で、戦闘は発生しません。',
+      encounterOnEntry: false
+    }
+  ];
+  const worldSites = [
+    { id: 'town-site', mapId: 'starter-town', x: 104, y: 171, radius: 25, kind: 'town' },
+    { id: 'cave-site', mapId: 'old-cave', x: 468, y: 159, radius: 23, kind: 'dungeon' },
+    { id: 'grassland-site', mapId: 'grassland', x: 448, y: 418, radius: 25, kind: 'battle' }
+  ];
+  const gameFlags = new Set();
+  let currentMapId = 'starter-town';
+  let joystickPointerId = null;
+  let joystickOrigin = null;
+  let joystickIsDrag = false;
+  let joystickVector = { x: 0, y: 0 };
+  let joystickTimer = null;
+  let worldHeightScale = 1;
 
   const state = {
     round: 1,
     activeUnitId: null,
     actionMode: null,
+    selectedItemCode: null,
+    selectedItemTargetId: null,
+    selectedSkillId: null,
+    skillCenter: null,
+    itemCategory: 'healing',
     battleOver: false,
     focusId: null,
     animationLock: true,
@@ -47,25 +231,30 @@
     levelUpPending: false,
     levelUpStage: 0,
     levelUpStats: null,
-    levelUpCallback: null
-  };
-
-  const inventory = {
-    healingPotion: { name: '回復薬', count: 3, healAmount: 10 }
+    levelUpCallback: null,
+    combatEffect: null,
+    worldPlayer: { x: 82, y: 283 },
+    worldContactSiteId: null,
+    pendingEntryMapId: null,
+    worldTransitionPending: false
   };
 
   let selected = 'alex';
   const TEST_ENEMY_COUNT = 2;
   const TEST_ENEMY_EXP_REWARD = 50;
   const allyUnits = [
-    { id: 'alex', name: 'アレク', team: 'ally', side: 'ally', x: 4, y: 11, hp: 30, maxHp: 30, attack: 10, defense: 3, speed: 12, moveRange: 3, level: 1, exp: 0, battleExp: 0, battleLevels: 0, color: '#9b4c19', hasActed: false },
-    { id: 'ally2', name: '仲間', team: 'ally', side: 'ally', x: 11, y: 11, hp: 24, maxHp: 24, attack: 8, defense: 2, speed: 15, moveRange: 3, level: 1, exp: 0, battleExp: 0, battleLevels: 0, color: '#c4a24b', hasActed: false },
-    { id: 'ally3', name: 'サラ', team: 'ally', side: 'ally', x: 6, y: 13, hp: 36, maxHp: 36, attack: 7, defense: 5, speed: 8, moveRange: 3, level: 1, exp: 0, battleExp: 0, battleLevels: 0, color: '#4d86b8', hasActed: false }
+    { id: 'alex', name: 'アレク', team: 'ally', side: 'ally', x: 4, y: 11, facing: 'up', hp: 30, maxHp: 30, sp: 20, maxSp: 20, attack: 10, mgk: 8, defense: 3, speed: 12, moveRange: 3, skills: ['heal', 'heat_magna'], level: 1, exp: 0, battleExp: 0, battleLevels: 0, color: '#9b4c19', hasActed: false },
+    { id: 'ally2', name: '仲間', team: 'ally', side: 'ally', x: 11, y: 11, facing: 'up', hp: 24, maxHp: 24, sp: 18, maxSp: 18, attack: 8, mgk: 10, defense: 2, speed: 15, moveRange: 3, skills: ['heal', 'heat_magna'], level: 1, exp: 0, battleExp: 0, battleLevels: 0, color: '#c4a24b', hasActed: false },
+    { id: 'ally3', name: 'サラ', team: 'ally', side: 'ally', x: 6, y: 13, facing: 'up', hp: 36, maxHp: 36, sp: 24, maxSp: 24, attack: 7, mgk: 12, defense: 5, speed: 8, moveRange: 3, skills: ['heal', 'heat_magna'], level: 1, exp: 0, battleExp: 0, battleLevels: 0, color: '#4d86b8', hasActed: false }
   ];
+  const inventory = new Map(allyUnits.map((unit) => [
+    unit.id,
+    new Map([...itemDefinitionsByCode.keys()].map((code) => [code, 10]))
+  ]));
   const enemyUnits = [
-    { id: 'slime', name: 'スライム', team: 'enemy', side: 'enemy', x: 8, y: 4, hp: 20, maxHp: 20, attack: 8, defense: 2, speed: 10, moveRange: 2, expReward: TEST_ENEMY_EXP_REWARD, bounty: 20, color: '#8b713f', hasActed: false },
-    { id: 'bat', name: 'コウモリ', team: 'enemy', side: 'enemy', x: 10, y: 6, hp: 18, maxHp: 18, attack: 7, defense: 1, speed: 13, moveRange: 3, expReward: TEST_ENEMY_EXP_REWARD, bounty: 25, color: '#7d5d94', hasActed: false },
-    { id: 'goblin', name: 'ゴブリン', team: 'enemy', side: 'enemy', x: 12, y: 3, hp: 28, maxHp: 28, attack: 9, defense: 3, speed: 7, moveRange: 2, expReward: TEST_ENEMY_EXP_REWARD, bounty: 35, color: '#6e8b53', hasActed: false }
+    { id: 'slime', name: 'スライム', team: 'enemy', side: 'enemy', x: 8, y: 4, facing: 'down', hp: 20, maxHp: 20, sp: 12, maxSp: 12, attack: 8, mgk: 6, defense: 2, speed: 10, moveRange: 2, skills: ['heal', 'heat_magna'], expReward: TEST_ENEMY_EXP_REWARD, bounty: 20, color: '#8b713f', hasActed: false },
+    { id: 'bat', name: 'コウモリ', team: 'enemy', side: 'enemy', x: 10, y: 6, facing: 'down', hp: 18, maxHp: 18, sp: 12, maxSp: 12, attack: 7, mgk: 7, defense: 1, speed: 13, moveRange: 3, skills: ['heal', 'heat_magna'], expReward: TEST_ENEMY_EXP_REWARD, bounty: 25, color: '#7d5d94', hasActed: false },
+    { id: 'goblin', name: 'ゴブリン', team: 'enemy', side: 'enemy', x: 12, y: 3, facing: 'down', hp: 28, maxHp: 28, sp: 14, maxSp: 14, attack: 9, mgk: 8, defense: 3, speed: 7, moveRange: 2, skills: ['heal', 'heat_magna'], expReward: TEST_ENEMY_EXP_REWARD, bounty: 35, color: '#6e8b53', hasActed: false }
   ].slice(0, TEST_ENEMY_COUNT);
   const units = [...allyUnits, ...enemyUnits];
   const initialUnits = units.map((unit) => ({ ...unit }));
@@ -80,7 +269,7 @@
     const tileWidth = 34 + 6 * depth;
     return {
       x: W / 2 + (x - MAP_DATA.width / 2) * tileWidth,
-      y: 125 + 290 * Math.pow(depth, 1.08)
+      y: 125 + 340 * Math.pow(depth, 1.08)
     };
   }
 
@@ -110,6 +299,46 @@
 
   function manhattan(a, b) {
     return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+  }
+
+  function getForwardDistance(unit, target) {
+    const direction = FACING_VECTORS[unit.facing] || FACING_VECTORS.up;
+    const dx = target.x - unit.x;
+    const dy = target.y - unit.y;
+    const distance = dx * direction.x + dy * direction.y;
+    const lateralOffset = dx * direction.y - dy * direction.x;
+    return distance > 0 && lateralOffset === 0 ? distance : null;
+  }
+
+  function isFacingTarget(unit, target) {
+    return getForwardDistance(unit, target) === 1;
+  }
+
+  function getFacingTowardCell(unit, cell) {
+    if (cell.y > unit.y) return 'down';
+    if (cell.y < unit.y) return 'up';
+    if (cell.x > unit.x) return 'right';
+    if (cell.x < unit.x) return 'left';
+    return unit.facing;
+  }
+
+  function getLastMovementDirection(
+    unit,
+    targetX,
+    targetY,
+    startX = unit.x,
+    startY = unit.y,
+    maxDistance = unit.moveRange
+  ) {
+    const path = getMovementPaths(unit, startX, startY, maxDistance).get(`${targetX},${targetY}`);
+    if (!path?.length) return unit.facing;
+    const previous = path.length > 1 ? path[path.length - 2] : { x: startX, y: startY };
+    const last = path[path.length - 1];
+    if (last.x > previous.x) return 'right';
+    if (last.x < previous.x) return 'left';
+    if (last.y > previous.y) return 'down';
+    if (last.y < previous.y) return 'up';
+    return unit.facing;
   }
 
   function drawTile(x, y, terrain) {
@@ -153,22 +382,43 @@
     ctx.fill();
   }
 
-  function drawBeast(x, y) {
+  function drawBeast(x, y, facing) {
     rect(x - 13, y - 8, 26, 22, '#9a7742');
     rect(x - 9, y - 14, 18, 12, '#b28b4e');
     polygon([[x - 8, y - 13], [x - 17, y - 28], [x - 14, y - 8]], '#b99a60');
     polygon([[x + 8, y - 13], [x + 17, y - 28], [x + 14, y - 8]], '#b99a60');
     rect(x - 9, y + 12, 6, 7, '#59472f');
     rect(x + 4, y + 12, 6, 7, '#59472f');
-    rect(x - 5, y - 7, 3, 3, '#1b1711');
-    rect(x + 3, y - 7, 3, 3, '#1b1711');
+    if (facing === 'left') {
+      rect(x - 8, y - 7, 3, 3, '#1b1711');
+      rect(x - 11, y - 4, 3, 2, '#4b2018');
+    } else if (facing === 'right') {
+      rect(x + 5, y - 7, 3, 3, '#1b1711');
+      rect(x + 8, y - 4, 3, 2, '#4b2018');
+    } else {
+      const eyeY = facing === 'down' ? y - 3 : y - 7;
+      rect(x - 5, eyeY, 3, 3, '#1b1711');
+      rect(x + 3, eyeY, 3, 3, '#1b1711');
+    }
   }
 
   function drawHuman(u) {
     if (u.hp <= 0) return;
     ensureVisualPosition(u);
-    const p = unitPoint(u.renderX, u.renderY);
-    const x = p.x, y = p.y - 19;
+    const effect = state.combatEffect;
+    let renderX = u.renderX;
+    let renderY = u.renderY;
+    if (effect?.phase === 'attacking' && effect.attackerId === u.id) {
+      const direction = FACING_VECTORS[u.facing] || FACING_VECTORS.up;
+      const lunge = Math.sin(effect.progress * Math.PI) * 0.32;
+      renderX += direction.x * lunge;
+      renderY += direction.y * lunge;
+    }
+    const p = unitPoint(renderX, renderY);
+    const hitShake = effect?.phase === 'impact' && effect.targetId === u.id
+      ? Math.sin(effect.progress * 36) * 2 * (1 - effect.progress)
+      : 0;
+    const x = p.x + hitShake, y = p.y - 19;
     const isFocused = state.focusId === u.id;
 
     drawShadow(x, y + 20, 1);
@@ -197,16 +447,103 @@
     rect(x - 8, y - 12, 16, 9, '#d4a16b');
     rect(x - 9, y - 17, 18, 7, u.id === 'ally2' ? '#68452b' : '#34251d');
     rect(x - 7, y - 20, 14, 5, '#d7a274');
-    rect(x - 4, y - 12, 2, 2, '#171717');
-    rect(x + 3, y - 12, 2, 2, '#171717');
+    if (u.facing === 'left') {
+      rect(x - 7, y - 10, 2, 2, '#171717');
+      rect(x - 8, y - 7, 2, 2, '#8a4c34');
+    } else if (u.facing === 'right') {
+      rect(x + 5, y - 10, 2, 2, '#171717');
+      rect(x + 6, y - 7, 2, 2, '#8a4c34');
+    } else {
+      const eyeY = u.facing === 'down' ? y - 7 : y - 12;
+      rect(x - 4, eyeY, 2, 2, '#171717');
+      rect(x + 3, eyeY, 2, 2, '#171717');
+      if (u.facing === 'down') rect(x - 1, y - 4, 3, 1, '#8a4c34');
+    }
     rect(x - 8, y - 5, 5, 3, '#e1b36b');
 
-    if (u.team === 'enemy') drawBeast(x, y + 2);
+    if (u.team === 'enemy') drawBeast(x, y + 2, u.facing);
     if (u.team === 'ally' && u.id === 'alex') {
-      line(x + 10, y + 3, x + 32, y + 17, '#c7d0c0', 3);
-      line(x + 30, y + 15, x + 38, y + 19, '#e4e1c6', 2);
+      const weapon = {
+        up: [-8, 3, -18, -12],
+        right: [10, 3, 32, 17],
+        down: [7, 9, 18, 23],
+        left: [-10, 3, -32, 17]
+      }[u.facing] || [10, 3, 32, 17];
+      line(x + weapon[0], y + weapon[1], x + weapon[2], y + weapon[3], '#c7d0c0', 3);
+      line(x + weapon[2] - 2, y + weapon[3] - 2, x + weapon[2] + 6, y + weapon[3] + 2, '#e4e1c6', 2);
+    }
+    text(FACING_ARROWS[u.facing] || FACING_ARROWS.up, x + 12, y - 6, 10, '#fff2bd');
+  }
+
+  function drawCombatEffects() {
+    const effect = state.combatEffect;
+    if (!effect) return;
+
+    if (effect.phase === 'skill') {
+      const center = unitPoint(effect.center.x, effect.center.y);
+      ctx.save();
+      ctx.globalAlpha = 0.75;
+      ctx.strokeStyle = effect.operation === 'damage_hp' ? '#ff8b49' : '#9dffc0';
+      ctx.fillStyle = effect.operation === 'damage_hp' ? '#ffb15e' : '#a9ffc7';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y - 12, 12 + effect.progress * effect.range * 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1 - effect.progress * 0.55;
+      ctx.stroke();
+      ctx.restore();
+      for (const result of effect.results) {
+        const target = units.find((unit) => unit.id === result.id);
+        if (!target) continue;
+        const point = unitPoint(target.renderX ?? target.x, target.renderY ?? target.y);
+        const label = effect.operation === 'restore_hp' ? `+${result.amount}` : `-${result.amount}`;
+        text(label, point.x - 12, point.y - 34 - effect.progress * 15, 17,
+          effect.operation === 'restore_hp' ? '#baffcf' : '#fff2bd');
+      }
+      return;
     }
 
+    const attacker = units.find((unit) => unit.id === effect.attackerId);
+    const target = units.find((unit) => unit.id === effect.targetId);
+    if (!attacker || !target) return;
+    ensureVisualPosition(attacker);
+    ensureVisualPosition(target);
+    const attackerPoint = unitPoint(attacker.renderX, attacker.renderY);
+    const targetPoint = unitPoint(target.renderX, target.renderY);
+
+    if (effect.phase === 'attacking') {
+      const centerX = attackerPoint.x + (targetPoint.x - attackerPoint.x) * 0.68;
+      const centerY = attackerPoint.y + (targetPoint.y - attackerPoint.y) * 0.68 - 18;
+      const angle = Math.atan2(targetPoint.y - attackerPoint.y, targetPoint.x - attackerPoint.x);
+      const perpendicularX = -Math.sin(angle);
+      const perpendicularY = Math.cos(angle);
+      ctx.save();
+      ctx.globalAlpha = 1 - effect.progress * 0.35;
+      ctx.strokeStyle = '#fff2bd';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.shadowColor = '#f2b83d';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.moveTo(centerX - perpendicularX * 13, centerY - perpendicularY * 13);
+      ctx.lineTo(centerX + perpendicularX * 13, centerY + perpendicularY * 13);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (effect.phase === 'impact') {
+      const progress = effect.progress;
+      ctx.save();
+      ctx.globalAlpha = 1 - progress;
+      ctx.strokeStyle = '#ff6f56';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(targetPoint.x, targetPoint.y - 18, 10 + progress * 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      text(`-${effect.damage}`, targetPoint.x - 12, targetPoint.y - 39 - progress * 16, 17, '#fff2bd');
+    }
   }
 
   function drawTarget() {
@@ -220,35 +557,42 @@
   }
 
   function drawHud() {
-    rect(0, 430, 600, 60, '#050505');
-    rect(0, 430, 600, 2, '#777');
+    rect(0, 480, 600, 60, '#050505');
+    rect(0, 480, 600, 2, '#777');
     const u = getSelectedUnit() || units[0];
-    rect(42, 435, 35, 50, '#211d16');
-    rect(49, 440, 21, 23, u.color);
-    rect(51, 435, 17, 9, '#34251d');
-    rect(53, 447, 3, 3, '#161616');
-    rect(63, 447, 3, 3, '#161616');
-    text(u.name, 88, 453, 21, '#eee');
-    text(u.team === 'ally' ? `Lv ${u.level}` : 'Lv --', 160, 453, 12, '#bdbdbd');
-    text(`HP ${u.hp}/${u.maxHp}`, 90, 481, 17, '#ddd');
-    text(`ATK ${u.attack}`, 220, 471, 15, '#eee');
-    text(`DEF ${u.defense}`, 220, 488, 15, '#eee');
-    text(`SPD ${u.speed}`, 300, 488, 15, '#eee');
-    rect(420, 438, 146, 8, '#222');
-    rect(422, 440, 142 * (u.hp / u.maxHp), 4, '#d4c526');
-    rect(422 + 142 * (u.hp / u.maxHp), 440, 142 * (1 - u.hp / u.maxHp), 4, '#a32626');
+    rect(42, 485, 35, 50, '#211d16');
+    rect(49, 490, 21, 23, u.color);
+    rect(51, 485, 17, 9, '#34251d');
+    rect(53, 497, 3, 3, '#161616');
+    rect(63, 497, 3, 3, '#161616');
+    text(u.name, 88, 503, 21, '#eee');
+    text(u.team === 'ally' ? `Lv ${u.level}` : 'Lv --', 160, 503, 12, '#bdbdbd');
+    text(`HP ${u.hp}/${u.maxHp}`, 90, 519, 14, '#ddd');
+    text(`SP ${u.sp}/${u.maxSp}`, 90, 537, 14, '#b8dafa');
+    text(`ATK ${u.attack}`, 220, 521, 13, '#eee');
+    text(`MGK ${u.mgk}`, 290, 521, 13, '#d6b8fa');
+    text(`DEF ${u.defense}`, 220, 538, 13, '#eee');
+    text(`SPD ${u.speed}`, 290, 538, 13, '#eee');
+    rect(420, 488, 146, 8, '#222');
+    rect(422, 490, 142 * (u.hp / u.maxHp), 4, '#d4c526');
+    rect(422 + 142 * (u.hp / u.maxHp), 490, 142 * (1 - u.hp / u.maxHp), 4, '#a32626');
     const levelExp = u.team === 'ally' ? u.exp - (u.level - 1) * 50 : 0;
-    text(u.team === 'ally' ? `EXP ${levelExp}/50` : 'EXP --', 420, 461, 10, '#ddd');
-    rect(422, 468, 142, 6, '#222');
-    if (u.team === 'ally') rect(422, 469, 142 * Math.min(levelExp / 50, 1), 4, '#61b5e5');
-    line(410, 434, 410, 486, '#555', 1);
+    text(u.team === 'ally' ? `EXP ${levelExp}/50` : 'EXP --', 420, 511, 10, '#ddd');
+    rect(422, 518, 142, 6, '#222');
+    if (u.team === 'ally') rect(422, 519, 142 * Math.min(levelExp / 50, 1), 4, '#61b5e5');
+    line(410, 484, 410, 536, '#555', 1);
   }
 
   function drawActionHints() {
     const active = getActiveUnit();
     if (!active || state.battleOver) return;
+    const selectedItem = itemDefinitionsByCode.get(state.selectedItemCode);
+    const selectingAttackItem = state.actionMode === 'item'
+      && selectedItem?.effect.operation === 'damage_hp';
+    const selectedSkill = skillDefinitionsById.get(state.selectedSkillId);
+    const selectingSkill = state.actionMode === 'skill' && selectedSkill;
 
-    if (active.team === 'ally' && !state.movementConfirmed) {
+    if (active.team === 'ally' && !state.movementConfirmed && !selectingAttackItem && !selectingSkill) {
       for (const cell of state.movementTiles) {
         const [x, y] = cell.split(',').map(Number);
         const points = [
@@ -261,6 +605,29 @@
       }
     }
 
+    if (selectingSkill) {
+      if (!state.skillCenter) {
+        for (const cell of getSkillCenterTiles(active, selectedSkill)) {
+          const [x, y] = cell.split(',').map(Number);
+          drawTileOverlay(x, y, 'rgba(80, 190, 255, 0.4)');
+        }
+      } else {
+        for (let x = 0; x < MAP_DATA.width; x += 1) {
+          for (let y = 0; y < MAP_DATA.height; y += 1) {
+            if (manhattan({ x, y }, state.skillCenter) > selectedSkill.range) continue;
+            drawTileOverlay(
+              x,
+              y,
+              selectedSkill.target === 'ally'
+                ? 'rgba(90, 225, 145, 0.32)'
+                : 'rgba(255, 105, 75, 0.32)'
+            );
+          }
+        }
+        drawTileOverlay(state.skillCenter.x, state.skillCenter.y, 'rgba(255, 220, 95, 0.62)');
+      }
+    }
+
     if (state.actionMode === 'attack') {
       for (const enemy of getAttackTargets(active)) {
         const p = unitPoint(enemy.x, enemy.y);
@@ -269,10 +636,45 @@
       }
     }
 
+    function drawTileOverlay(x, y, color) {
+      const points = [
+        mapPoint(x, y),
+        mapPoint(x + 1, y),
+        mapPoint(x + 1, y + 1),
+        mapPoint(x, y + 1)
+      ];
+      polygon(points.map((point) => [point.x, point.y]), color);
+    }
+
     if (state.actionMode === 'item') {
-      for (const ally of units) {
-        if (ally.hp <= 0 || ally.team !== 'ally' || ally.hp === ally.maxHp) continue;
-        const p = unitPoint(ally.x, ally.y);
+      const item = selectedItem;
+      if (!item) return;
+      if (item.effect.operation === 'damage_hp') {
+        const direction = FACING_VECTORS[active.facing] || FACING_VECTORS.up;
+        for (let distance = 1; distance <= item.effect.range; distance += 1) {
+          const x = active.x + direction.x * distance;
+          const y = active.y + direction.y * distance;
+          if (!isInBounds(x, y)) continue;
+          const points = [
+            mapPoint(x, y),
+            mapPoint(x + 1, y),
+            mapPoint(x + 1, y + 1),
+            mapPoint(x, y + 1)
+          ];
+          const target = getUnitAt(x, y);
+          const selectedTarget = target?.id === state.selectedItemTargetId;
+          polygon(
+            points.map((point) => [point.x, point.y]),
+            selectedTarget ? 'rgba(255, 215, 90, 0.52)' : 'rgba(255, 80, 80, 0.24)'
+          );
+        }
+        return;
+      }
+
+      for (const target of units) {
+        if (target.hp <= 0 || target.team !== item.effect.target) continue;
+        if (target.hp >= target.maxHp) continue;
+        const p = unitPoint(target.x, target.y);
         ctx.fillStyle = 'rgba(100, 220, 130, 0.22)';
         ctx.fillRect(p.x - 20, p.y - 28, 40, 34);
       }
@@ -283,7 +685,7 @@
     const camera = getCameraTransform();
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, W, 430);
+    ctx.rect(0, 0, W, 480);
     ctx.clip();
     ctx.translate(camera.offsetX, camera.offsetY);
     ctx.scale(camera.scale, camera.scale);
@@ -291,6 +693,7 @@
     drawActionHints();
     [...units].sort((a, b) => (a.x + a.y) - (b.x + b.y)).forEach(drawHuman);
     drawTarget();
+    drawCombatEffects();
     ctx.restore();
     drawHud();
   }
@@ -306,7 +709,7 @@
     return {
       scale,
       offsetX: W / 2 - point.x * scale,
-      offsetY: 215 - point.y * scale
+      offsetY: 240 - point.y * scale
     };
   }
 
@@ -315,12 +718,12 @@
     return {
       scale,
       offsetX: W / 2 - point.x * scale,
-      offsetY: 215 - point.y * scale
+      offsetY: 240 - point.y * scale
     };
   }
 
   function animateCamera(target, duration) {
-    const start = { ...state.camera };
+    const start = { ...getCameraTransform() };
     const startTime = performance.now();
     return new Promise((resolve) => {
       const step = (now) => {
@@ -340,6 +743,286 @@
       };
       requestAnimationFrame(step);
     });
+  }
+
+  function drawWorldMap() {
+    const w = worldMapCanvas.width;
+    const h = worldMapCanvas.height;
+    const mapY = (y) => y * h / 360;
+    const gradient = worldCtx.createLinearGradient(0, 0, w, h);
+    gradient.addColorStop(0, '#506a3e');
+    gradient.addColorStop(0.52, '#71834b');
+    gradient.addColorStop(1, '#3e5a39');
+    worldCtx.fillStyle = gradient;
+    worldCtx.fillRect(0, 0, w, h);
+
+    worldCtx.fillStyle = '#527d83';
+    worldCtx.beginPath();
+    worldCtx.moveTo(0, mapY(252));
+    worldCtx.bezierCurveTo(125, mapY(210), 165, mapY(310), 285, mapY(250));
+    worldCtx.bezierCurveTo(390, mapY(198), 445, mapY(282), 600, mapY(210));
+    worldCtx.lineTo(600, mapY(241));
+    worldCtx.bezierCurveTo(450, mapY(318), 390, mapY(231), 295, mapY(280));
+    worldCtx.bezierCurveTo(165, mapY(345), 120, mapY(242), 0, mapY(286));
+    worldCtx.closePath();
+    worldCtx.fill();
+
+    worldCtx.strokeStyle = '#b7a56c';
+    worldCtx.lineWidth = 18;
+    worldCtx.lineCap = 'round';
+    worldCtx.beginPath();
+    worldCtx.moveTo(104, mapY(112));
+    worldCtx.bezierCurveTo(196, mapY(132), 238, mapY(80), 330, mapY(100));
+    worldCtx.bezierCurveTo(390, mapY(116), 415, mapY(180), 448, mapY(274));
+    worldCtx.stroke();
+    worldCtx.beginPath();
+    worldCtx.moveTo(330, mapY(100));
+    worldCtx.bezierCurveTo(384, mapY(78), 427, mapY(84), 468, mapY(104));
+    worldCtx.stroke();
+    worldCtx.strokeStyle = '#d7c589';
+    worldCtx.lineWidth = 3;
+    worldCtx.stroke();
+
+    for (const tree of [
+      [46, 92], [178, 95], [258, 70], [548, 95], [540, 217], [356, 485],
+      [82, 495], [180, 458], [296, 501], [546, 492], [234, 269], [510, 311]
+    ]) {
+      worldCtx.fillStyle = '#344b32';
+      worldCtx.beginPath();
+      worldCtx.arc(tree[0], tree[1] * worldHeightScale, 13, 0, Math.PI * 2);
+      worldCtx.fill();
+      worldCtx.fillStyle = '#72864a';
+      worldCtx.beginPath();
+      worldCtx.arc(tree[0] - 3, tree[1] * worldHeightScale - 4, 8, 0, Math.PI * 2);
+      worldCtx.fill();
+    }
+
+    for (const site of worldSites) {
+      const map = fieldMaps.find((entry) => entry.id === site.mapId);
+      const cleared = map.peacefulFlag && gameFlags.has(map.peacefulFlag);
+      const siteY = site.y * worldHeightScale;
+      worldCtx.fillStyle = site.kind === 'battle' && !cleared ? '#a84a3b' : '#e1d18f';
+      worldCtx.beginPath();
+      worldCtx.arc(site.x, siteY, site.radius, 0, Math.PI * 2);
+      worldCtx.fill();
+      worldCtx.strokeStyle = '#27291f';
+      worldCtx.lineWidth = 3;
+      worldCtx.stroke();
+
+      worldCtx.fillStyle = '#28251c';
+      worldCtx.textAlign = 'center';
+      worldCtx.textBaseline = 'middle';
+      worldCtx.font = 'bold 19px system-ui, sans-serif';
+      worldCtx.fillText(site.kind === 'town' ? '⌂' : site.kind === 'dungeon' ? '▼' : cleared ? '✓' : '!', site.x, siteY - 1);
+      worldCtx.font = 'bold 13px system-ui, sans-serif';
+      worldCtx.lineWidth = 4;
+      worldCtx.strokeStyle = '#273322';
+      worldCtx.strokeText(map.name, site.x, siteY + site.radius + 16);
+      worldCtx.fillStyle = '#fff4cc';
+      worldCtx.fillText(map.name, site.x, siteY + site.radius + 16);
+    }
+
+    worldCtx.fillStyle = '#f6d85b';
+    worldCtx.beginPath();
+    worldCtx.arc(state.worldPlayer.x, state.worldPlayer.y, 10, 0, Math.PI * 2);
+    worldCtx.fill();
+    worldCtx.strokeStyle = '#fff6cf';
+    worldCtx.lineWidth = 3;
+    worldCtx.stroke();
+    worldCtx.fillStyle = '#613d25';
+    worldCtx.beginPath();
+    worldCtx.arc(state.worldPlayer.x, state.worldPlayer.y, 4, 0, Math.PI * 2);
+    worldCtx.fill();
+  }
+
+  function showWorldSite(site) {
+    const map = fieldMaps.find((entry) => entry.id === site.mapId);
+    if (!map) return;
+    state.pendingEntryMapId = map.id;
+    ui.locationTitle.textContent = map.name;
+    const cleared = map.peacefulFlag && gameFlags.has(map.peacefulFlag);
+    ui.fieldMessage.textContent = map.type === 'town'
+      ? '街の入口です。画面をタップして詳細を確認してください。'
+      : map.type === 'dungeon'
+        ? 'ダンジョンの入口です。画面をタップして詳細を確認してください。'
+        : cleared
+          ? '平穏になった場所です。画面をタップして詳細を確認してください。'
+          : '戦闘地点です。画面をタップして詳細を確認してください。';
+  }
+
+  function openMapEntryDialog() {
+    const map = fieldMaps.find((entry) => entry.id === state.pendingEntryMapId);
+    if (!map || state.worldTransitionPending || !ui.mapEntryDialog.hidden) return;
+    const cleared = map.peacefulFlag && gameFlags.has(map.peacefulFlag);
+    const willBattle = map.type !== 'town'
+      && map.encounterOnEntry !== false
+      && !cleared;
+    ui.entryMapName.textContent = map.name;
+    ui.entryMapDescription.textContent = map.description;
+    ui.entryMapNotice.textContent = willBattle
+      ? '入ると戦闘が始まります。'
+      : 'この場所では戦闘は発生しません。';
+    resetJoystick();
+    heldWorldDirections.clear();
+    if (worldKeyboardTimer !== null) {
+      window.clearInterval(worldKeyboardTimer);
+      worldKeyboardTimer = null;
+    }
+    ui.mapEntryDialog.hidden = false;
+  }
+
+  function closeMapEntryDialog() {
+    ui.mapEntryDialog.hidden = true;
+  }
+
+  function enterSelectedMap() {
+    const map = fieldMaps.find((entry) => entry.id === state.pendingEntryMapId);
+    if (!map || state.worldTransitionPending) return;
+    currentMapId = map.id;
+    closeMapEntryDialog();
+
+    const cleared = map.peacefulFlag && gameFlags.has(map.peacefulFlag);
+    const shouldBattle = map.type !== 'town'
+      && map.encounterOnEntry !== false
+      && !cleared;
+    if (shouldBattle) {
+      state.worldTransitionPending = true;
+      resetJoystick();
+      ui.fieldScreen.hidden = true;
+      ui.battleScreen.hidden = false;
+      prepareBattleForEntry();
+      setMessage(`${map.name} に突入した`);
+      draw();
+      startBattle();
+      state.worldTransitionPending = false;
+      return;
+    }
+
+    ui.areaTitle.textContent = map.name;
+    ui.areaDescription.textContent = map.description;
+    ui.fieldScreen.hidden = true;
+    ui.areaScreen.hidden = false;
+  }
+
+  function moveWorldPlayer(dx, dy) {
+    if (ui.fieldScreen.hidden || state.worldTransitionPending || !ui.mapEntryDialog.hidden) return;
+    state.worldPlayer.x = Math.max(20, Math.min(worldMapCanvas.width - 20, state.worldPlayer.x + dx));
+    state.worldPlayer.y = Math.max(20, Math.min(worldMapCanvas.height - 20, state.worldPlayer.y + dy));
+    drawWorldMap();
+
+    const touchedSite = worldSites.find((site) => (
+      Math.hypot(state.worldPlayer.x - site.x, state.worldPlayer.y - site.y * worldHeightScale) <= site.radius + 10
+    ));
+    if (!touchedSite) {
+      state.worldContactSiteId = null;
+      state.pendingEntryMapId = null;
+      ui.locationTitle.textContent = 'ワールドマップ';
+      ui.fieldMessage.textContent = 'ワールドマップを移動中です。地点に触れると名称と情報が表示されます。';
+      return;
+    }
+    if (state.worldContactSiteId === touchedSite.id) return;
+    state.worldContactSiteId = touchedSite.id;
+    showWorldSite(touchedSite);
+  }
+
+  function updateJoystick(event) {
+    if (!joystickOrigin) return;
+    const maxDistance = 42;
+    let dx = event.clientX - joystickOrigin.clientX;
+    let dy = event.clientY - joystickOrigin.clientY;
+    const length = Math.hypot(dx, dy);
+    if (length < 8) {
+      joystickVector = { x: 0, y: 0 };
+      return;
+    }
+    joystickIsDrag = true;
+    ui.virtualJoystick.classList.add('active');
+    if (length > maxDistance) {
+      dx = dx / length * maxDistance;
+      dy = dy / length * maxDistance;
+    }
+    joystickVector = { x: dx / maxDistance, y: dy / maxDistance };
+    ui.joystickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+  }
+
+  function resetJoystick() {
+    if (joystickTimer !== null) {
+      window.clearInterval(joystickTimer);
+      joystickTimer = null;
+    }
+    const pointerId = joystickPointerId;
+    joystickPointerId = null;
+    joystickOrigin = null;
+    joystickIsDrag = false;
+    joystickVector = { x: 0, y: 0 };
+    ui.joystickKnob.style.transform = 'translate(0, 0)';
+    ui.virtualJoystick.classList.remove('active');
+    ui.joystickBase.style.left = '';
+    ui.joystickBase.style.top = '';
+    if (pointerId !== null && ui.worldMapWrap.hasPointerCapture(pointerId)) {
+      ui.worldMapWrap.releasePointerCapture(pointerId);
+    }
+  }
+
+  function stopJoystick(event) {
+    if (event.pointerId !== joystickPointerId) return;
+    updateJoystick(event);
+    const shouldOpenEntry = !joystickIsDrag && Boolean(state.pendingEntryMapId);
+    resetJoystick();
+    if (shouldOpenEntry) openMapEntryDialog();
+  }
+
+  function startJoystick(event) {
+    if (ui.fieldScreen.hidden || state.worldTransitionPending || !ui.mapEntryDialog.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = ui.worldMapWrap.getBoundingClientRect();
+    const scaleX = worldMapCanvas.width / bounds.width;
+    const scaleY = worldMapCanvas.height / bounds.height;
+    const originX = event.clientX - bounds.left;
+    const originY = event.clientY - bounds.top;
+    const mapX = originX * scaleX;
+    const mapY = originY * scaleY;
+    const directSite = worldSites.find((site) => (
+      Math.hypot(mapX - site.x, mapY - site.y * worldHeightScale) <= site.radius + 22
+    ));
+    if (directSite) {
+      state.worldPlayer.x = directSite.x;
+      state.worldPlayer.y = directSite.y * worldHeightScale;
+      state.worldContactSiteId = directSite.id;
+      showWorldSite(directSite);
+      drawWorldMap();
+      openMapEntryDialog();
+      return;
+    }
+
+    joystickPointerId = event.pointerId;
+    joystickOrigin = { clientX: event.clientX, clientY: event.clientY };
+    joystickIsDrag = false;
+    ui.joystickBase.style.left = `${originX}px`;
+    ui.joystickBase.style.top = `${originY}px`;
+    ui.worldMapWrap.setPointerCapture(event.pointerId);
+    updateJoystick(event);
+    joystickTimer = window.setInterval(() => {
+      moveWorldPlayer(joystickVector.x * 4 * scaleX, joystickVector.y * 4 * scaleY);
+    }, 50);
+  }
+
+  function syncDisplaySize() {
+    const battleWasHidden = ui.battleScreen.hidden;
+    ui.battleScreen.hidden = false;
+    const battleHeight = ui.battleScreen.getBoundingClientRect().height;
+    const stageWidth = ui.battleScreen.parentElement.getBoundingClientRect().width;
+    ui.battleScreen.hidden = battleWasHidden;
+    if (!battleHeight || !stageWidth) return;
+
+    ui.fieldScreen.style.height = `${battleHeight}px`;
+    ui.areaScreen.style.height = `${battleHeight}px`;
+    worldMapCanvas.height = Math.round(worldMapCanvas.width * battleHeight / stageWidth);
+    const previousHeightScale = worldHeightScale;
+    worldHeightScale = worldMapCanvas.height / 550;
+    state.worldPlayer.y *= worldHeightScale / previousHeightScale;
+    drawWorldMap();
   }
 
   function startBattle() {
@@ -389,13 +1072,250 @@
       ui.turnLabel.textContent = `Round ${state.round}`;
     }
     const isPlayerTurn = active && active.team === 'ally' && !state.battleOver;
+    const selectedItem = itemDefinitionsByCode.get(state.selectedItemCode);
+    const selectingAttackItem = state.actionMode === 'item'
+      && selectedItem?.effect.operation === 'damage_hp';
+    const selectingSkill = state.actionMode === 'skill' && Boolean(state.selectedSkillId);
     ui.attackBtn.disabled = !isPlayerTurn || state.animationLock;
-    ui.itemBtn.disabled = !isPlayerTurn || state.animationLock || inventory.healingPotion.count <= 0;
+    ui.itemBtn.disabled = !isPlayerTurn || state.animationLock;
+    ui.skillBtn.disabled = !isPlayerTurn || state.animationLock;
     ui.waitBtn.disabled = !isPlayerTurn || state.animationLock;
-    ui.itemBtn.textContent = `アイテム(${inventory.healingPotion.count})`;
+    ui.useItemActionBtn.disabled = !isPlayerTurn || state.animationLock;
+    ui.backFromItemTargetBtn.disabled = !isPlayerTurn || state.animationLock;
+    ui.activateSkillBtn.disabled = !isPlayerTurn || state.animationLock || !state.skillCenter;
+    ui.backFromSkillTargetBtn.disabled = !isPlayerTurn || state.animationLock;
+    ui.actionBar.hidden = Boolean(selectingAttackItem || selectingSkill);
+    ui.itemTargetActionBar.hidden = !selectingAttackItem;
+    ui.skillTargetActionBar.hidden = !selectingSkill;
+    ui.itemBtn.textContent = 'アイテム';
     ui.attackBtn.classList.toggle('active', state.actionMode === 'attack');
     ui.itemBtn.classList.toggle('active', state.actionMode === 'item');
+    ui.skillBtn.classList.toggle('active', state.actionMode === 'skill');
     ui.waitBtn.classList.toggle('active', false);
+  }
+
+  function getItemCount(unitId, itemCode) {
+    return inventory.get(unitId)?.get(itemCode) ?? 0;
+  }
+
+  function resetInventory() {
+    for (const unitInventory of inventory.values()) {
+      for (const itemCode of itemDefinitionsByCode.keys()) {
+        unitInventory.set(itemCode, 10);
+      }
+    }
+  }
+
+  function renderItemInventory() {
+    const active = getActiveUnit();
+    if (!active || active.team !== 'ally') return;
+
+    ui.itemInventoryOwner.textContent = `${active.name} の所持アイテム`;
+    ui.itemCategoryTabs.replaceChildren();
+    for (const category of itemCategories) {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'item-category-tab';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(state.itemCategory === category.type));
+      tab.textContent = category.label;
+      tab.addEventListener('click', () => {
+        state.itemCategory = category.type;
+        renderItemInventory();
+      });
+      ui.itemCategoryTabs.appendChild(tab);
+    }
+
+    ui.itemInventoryList.replaceChildren();
+    const items = [...itemDefinitionsByCode.values()].filter((item) => item.type === state.itemCategory);
+    if (items.length === 0) {
+      const emptyMessage = document.createElement('p');
+      emptyMessage.className = 'item-inventory-empty';
+      emptyMessage.textContent = 'この種別のアイテムはありません';
+      ui.itemInventoryList.appendChild(emptyMessage);
+      return;
+    }
+
+    for (const item of items) {
+      const count = getItemCount(active.id, item.code);
+      const unavailable = !item.canUseInBattle || count <= 0;
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'item-option';
+      option.disabled = unavailable;
+      option.classList.toggle('unusable', unavailable);
+
+      const heading = document.createElement('span');
+      heading.className = 'item-option-heading';
+      const name = document.createElement('span');
+      name.className = 'item-option-name';
+      name.textContent = item.name;
+      const quantity = document.createElement('span');
+      quantity.className = 'item-option-quantity';
+      quantity.textContent = `×${count}`;
+      heading.append(name, quantity);
+      option.appendChild(heading);
+
+      const description = document.createElement('span');
+      description.className = 'item-option-description';
+      description.textContent = item.description;
+      option.appendChild(description);
+      option.addEventListener('click', () => selectItemForUse(item));
+      ui.itemInventoryList.appendChild(option);
+    }
+  }
+
+  function openItemInventory() {
+    const active = getActiveUnit();
+    if (!active || active.team !== 'ally' || state.animationLock || state.battleOver) return;
+    state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    state.selectedSkillId = null;
+    state.skillCenter = null;
+    ui.skillInventoryDialog.hidden = true;
+    ui.itemInventoryDialog.hidden = false;
+    renderItemInventory();
+    updateTurnInfo();
+  }
+
+  function closeItemInventory() {
+    ui.itemInventoryDialog.hidden = true;
+    state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    updateTurnInfo();
+    draw();
+  }
+
+  function renderSkillInventory() {
+    const active = getActiveUnit();
+    if (!active || active.team !== 'ally') return;
+
+    ui.skillInventoryOwner.textContent = `${active.name}　SP ${active.sp}/${active.maxSp}`;
+    ui.skillInventoryList.replaceChildren();
+    const skills = (active.skills || [])
+      .map((id) => skillDefinitionsById.get(id))
+      .filter(Boolean);
+    for (const skill of skills) {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'item-option';
+      option.disabled = active.sp < skill.spCost;
+      option.classList.toggle('unusable', option.disabled);
+
+      const heading = document.createElement('span');
+      heading.className = 'item-option-heading';
+      const name = document.createElement('span');
+      name.className = 'item-option-name';
+      name.textContent = skill.name;
+      const cost = document.createElement('span');
+      cost.className = 'item-option-quantity';
+      cost.textContent = `SP ${skill.spCost}`;
+      heading.append(name, cost);
+      option.appendChild(heading);
+
+      const description = document.createElement('span');
+      description.className = 'item-option-description';
+      description.textContent = `${skill.description}（中心点: 行動範囲${skill.centerRange}マス、効果範囲: 周囲${skill.range}マス）`;
+      option.appendChild(description);
+      option.addEventListener('click', () => selectSkillForUse(skill));
+      ui.skillInventoryList.appendChild(option);
+    }
+
+    if (skills.length === 0) {
+      const emptyMessage = document.createElement('p');
+      emptyMessage.className = 'item-inventory-empty';
+      emptyMessage.textContent = '習得しているスキルはありません';
+      ui.skillInventoryList.appendChild(emptyMessage);
+    }
+  }
+
+  function openSkillInventory() {
+    const active = getActiveUnit();
+    if (!active || active.team !== 'ally' || state.animationLock || state.battleOver) return;
+    state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    state.selectedSkillId = null;
+    state.skillCenter = null;
+    ui.itemInventoryDialog.hidden = true;
+    ui.skillInventoryDialog.hidden = false;
+    renderSkillInventory();
+    updateTurnInfo();
+  }
+
+  function closeSkillInventory() {
+    ui.skillInventoryDialog.hidden = true;
+    state.actionMode = null;
+    state.selectedSkillId = null;
+    state.skillCenter = null;
+    updateTurnInfo();
+    draw();
+  }
+
+  function selectSkillForUse(skill) {
+    const active = getActiveUnit();
+    if (!active || !skill || !(active.skills || []).includes(skill.id)) return;
+    if (active.sp < skill.spCost) {
+      setMessage(`${skill.name}を使うにはSPが足りません`);
+      return;
+    }
+    state.selectedSkillId = skill.id;
+    state.skillCenter = null;
+    state.actionMode = 'skill';
+    ui.skillInventoryDialog.hidden = true;
+    setMessage(`${skill.name}の中心点を青い範囲から選択してください`);
+    updateTurnInfo();
+    draw();
+  }
+
+  function returnToSkillInventory() {
+    state.actionMode = null;
+    state.skillCenter = null;
+    ui.skillInventoryDialog.hidden = false;
+    renderSkillInventory();
+    updateTurnInfo();
+    draw();
+  }
+
+  function selectItemForUse(item) {
+    const active = getActiveUnit();
+    if (!active || !item.canUseInBattle || getItemCount(active.id, item.code) <= 0) return;
+    if (!['restore_hp', 'damage_hp'].includes(item.effect.operation)
+      || !['ally', 'enemy'].includes(item.effect.target)) {
+      setMessage(`${item.name} の効果はまだ実装されていません`);
+      return;
+    }
+
+    state.selectedItemCode = item.code;
+    state.selectedItemTargetId = null;
+    state.actionMode = 'item';
+    ui.itemInventoryDialog.hidden = true;
+    if (item.effect.operation === 'damage_hp') {
+      setMessage(`${item.name} の正面に攻撃範囲を表示中です。対象を選び「使用」を押してください`);
+      updateTurnInfo();
+      draw();
+      return;
+    }
+
+    const targetName = item.effect.target === 'ally' ? '味方' : '敵';
+    const rangeMessage = Number.isFinite(item.effect.range) ? `（射程${item.effect.range}マス）` : '';
+    setMessage(`${targetName}の対象を選択してください${rangeMessage}`);
+    updateTurnInfo();
+    draw();
+  }
+
+  function returnToItemInventory() {
+    const item = itemDefinitionsByCode.get(state.selectedItemCode);
+    if (item) state.itemCategory = item.type;
+    state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    ui.itemInventoryDialog.hidden = false;
+    renderItemInventory();
+    updateTurnInfo();
+    draw();
   }
 
   function setMessage(msg) {
@@ -472,6 +1392,12 @@
     state.activeUnitId = next.id;
     state.focusId = next.id;
     state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    state.selectedSkillId = null;
+    state.skillCenter = null;
+    ui.itemInventoryDialog.hidden = true;
+    ui.skillInventoryDialog.hidden = true;
     beginUnitTurn(next);
     selected = next.id;
     updateTurnInfo();
@@ -514,7 +1440,17 @@
     state.animationLock = true;
     state.movementConfirmed = true;
     state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    state.selectedSkillId = null;
+    state.skillCenter = null;
+    ui.itemInventoryDialog.hidden = true;
+    ui.skillInventoryDialog.hidden = true;
     state.gold += state.pendingBounty;
+    const map = fieldMaps.find((entry) => entry.id === currentMapId);
+    if (outcome === 'victory' && map?.peacefulFlag) {
+      gameFlags.add(map.peacefulFlag);
+    }
 
     ui.resultTitle.textContent = outcome === 'victory' ? '戦闘勝利' : '戦闘敗北';
     ui.resultRows.replaceChildren();
@@ -539,15 +1475,18 @@
     draw();
   }
 
-  function resetBattle() {
+  function prepareBattleForEntry() {
     for (const unit of units) {
       const initial = initialUnits.find((entry) => entry.id === unit.id);
       unit.x = initial.x;
       unit.y = initial.y;
       unit.hp = unit.team === 'ally' ? unit.maxHp : initial.maxHp;
+      unit.sp = unit.team === 'ally' ? unit.maxSp : initial.maxSp;
       if (unit.team === 'enemy') {
         unit.maxHp = initial.maxHp;
         unit.attack = initial.attack;
+        unit.maxSp = initial.maxSp;
+        unit.mgk = initial.mgk;
         unit.defense = initial.defense;
       }
       unit.hasActed = false;
@@ -557,12 +1496,17 @@
         unit.battleExp = 0;
         unit.battleLevels = 0;
       }
+      unit.facing = initial.facing;
     }
 
-    inventory.healingPotion.count = 3;
+    resetInventory();
     state.round = 1;
     state.activeUnitId = null;
     state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    state.selectedSkillId = null;
+    state.skillCenter = null;
     state.battleOver = false;
     state.focusId = null;
     state.animationLock = true;
@@ -571,70 +1515,263 @@
     state.movementTiles = new Set();
     state.camera = { scale: 1, offsetX: 0, offsetY: 0 };
     state.pendingBounty = 0;
+    state.combatEffect = null;
     state.resultShown = false;
     selected = null;
     ui.resultScreen.hidden = true;
     ui.levelUpBanner.hidden = true;
+    state.levelUpPending = false;
+    state.levelUpStage = 0;
+    state.levelUpStats = null;
+    state.levelUpCallback = null;
+    ui.itemInventoryDialog.hidden = true;
+    ui.skillInventoryDialog.hidden = true;
     updateTurnInfo();
     setMessage('戦闘に突入します');
     draw();
-    startBattle();
+  }
+
+  function returnToField() {
+    ui.resultScreen.hidden = true;
+    ui.battleScreen.hidden = true;
+    ui.fieldScreen.hidden = false;
+    const map = fieldMaps.find((entry) => entry.id === currentMapId);
+    if (!map) return;
+    ui.locationTitle.textContent = map.name;
+    ui.fieldMessage.textContent = state.battleOver && gameFlags.has(map.peacefulFlag)
+      ? '戦闘に勝利し、この場所は平穏になりました。'
+      : '戦闘が終了しました。ワールドマップを移動できます。';
+    drawWorldMap();
+  }
+
+  function returnToWorldMap() {
+    ui.areaScreen.hidden = true;
+    ui.fieldScreen.hidden = false;
+    drawWorldMap();
   }
 
   function getReachableTiles(unit) {
-    const visited = new Set([`${unit.x},${unit.y}`]);
-    const queue = [{ x: unit.x, y: unit.y, dist: 0 }];
-    const reachable = new Set();
+    const paths = getMovementPaths(unit);
+    paths.delete(`${unit.x},${unit.y}`);
+    return new Set(paths.keys());
+  }
+
+  function getSkillCenterTiles(unit, skill) {
+    const [startX, startY] = (state.movementOrigin || `${unit.x},${unit.y}`).split(',').map(Number);
+    return new Set(getMovementPaths(unit, startX, startY, skill.centerRange).keys());
+  }
+
+  function getMovementPaths(unit, startX = unit.x, startY = unit.y, maxDistance = unit.moveRange) {
+    const startKey = `${startX},${startY}`;
+    const paths = new Map([[startKey, []]]);
+    const queue = [{ x: startX, y: startY }];
+    const directions = [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 }
+    ];
 
     while (queue.length) {
       const current = queue.shift();
-      if (current.dist > 0) reachable.add(`${current.x},${current.y}`);
-      if (current.dist >= unit.moveRange) continue;
+      const currentPath = paths.get(`${current.x},${current.y}`);
+      if (currentPath.length >= maxDistance) continue;
 
-      const directions = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-      for (const [dx, dy] of directions) {
-        const nx = current.x + dx;
-        const ny = current.y + dy;
-        if (!isInBounds(nx, ny)) continue;
-        const key = `${nx},${ny}`;
-        if (visited.has(key)) continue;
-        const occupant = getUnitAt(nx, ny);
+      for (const direction of directions) {
+        const x = current.x + direction.x;
+        const y = current.y + direction.y;
+        if (!isInBounds(x, y)) continue;
+        const key = `${x},${y}`;
+        if (paths.has(key)) continue;
+        const occupant = getUnitAt(x, y);
         if (occupant && occupant.id !== unit.id) continue;
-        visited.add(key);
-        queue.push({ x: nx, y: ny, dist: current.dist + 1 });
+        paths.set(key, [...currentPath, { x, y }]);
+        queue.push({ x, y });
       }
     }
 
-    return reachable;
+    return paths;
   }
 
   function getAttackTargets(unit) {
-    return units.filter((u) => u.hp > 0 && u.team !== unit.team && manhattan(unit, u) === 1);
+    return units.filter((u) => u.hp > 0 && u.team !== unit.team && isFacingTarget(unit, u));
+  }
+
+  function animateCombatEffect(duration) {
+    const effect = state.combatEffect;
+    const startTime = performance.now();
+    return new Promise((resolve) => {
+      const step = (now) => {
+        if (state.combatEffect !== effect) {
+          resolve();
+          return;
+        }
+        effect.progress = Math.min((now - startTime) / duration, 1);
+        draw();
+        if (effect.progress < 1) requestAnimationFrame(step);
+        else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+  }
+
+  function wait(duration) {
+    return new Promise((resolve) => setTimeout(resolve, duration));
+  }
+
+  function performDamageAction(attacker, target, damage, actionLabel, onComplete) {
+    const cameraBeforeAttack = { ...getCameraTransform() };
+    const focusX = (attacker.x + target.x + 1) / 2;
+    const focusY = (attacker.y + target.y + 1) / 2;
+    const zoom = Math.max(cameraBeforeAttack.scale * 1.35, 1.7);
+    state.animationLock = true;
+    setMessage(actionLabel);
+    updateTurnInfo();
+
+    const run = async () => {
+      await animateCamera(getCameraAt(focusX, focusY, zoom), 300);
+      state.combatEffect = {
+        attackerId: attacker.id,
+        targetId: target.id,
+        phase: 'attacking',
+        progress: 0,
+        damage: 0
+      };
+      await animateCombatEffect(280);
+
+      const dealt = Math.min(damage, target.hp);
+      target.hp = Math.max(0, target.hp - dealt);
+      let levelUp = null;
+      if (target.hp <= 0 && target.team === 'enemy') {
+        state.pendingBounty += target.bounty;
+        levelUp = grantExperience(attacker, target.expReward);
+        setMessage(`${target.name} を倒した！ ${attacker.name} は ${target.expReward} EXPを獲得`);
+      } else {
+        setMessage(`${actionLabel} ${target.name}に ${dealt} ダメージ`);
+      }
+
+      state.combatEffect = {
+        attackerId: attacker.id,
+        targetId: target.id,
+        phase: 'impact',
+        progress: 0,
+        damage: dealt
+      };
+      updateTurnInfo();
+      draw();
+      await animateCombatEffect(1000);
+
+      state.combatEffect = null;
+      draw();
+      await animateCamera(cameraBeforeAttack, 300);
+      state.camera = null;
+      draw();
+      await wait(1000);
+
+      if (levelUp?.levelsGained > 0) showLevelUp(attacker, levelUp, onComplete);
+      else if (onComplete) onComplete();
+    };
+    run();
+  }
+
+  function performAreaSkill(user, skill, center, onComplete) {
+    if (user.sp < skill.spCost) {
+      setMessage(`${skill.name}を使うにはSPが足りません`);
+      return false;
+    }
+    const targets = units.filter((unit) => (
+      unit.hp > 0
+      && unit.team === skill.target
+      && manhattan(unit, center) <= skill.range
+      && (skill.operation !== 'restore_hp' || unit.hp < unit.maxHp)
+    ));
+    if (!targets.length) {
+      setMessage('スキル範囲内に対象がいません');
+      return false;
+    }
+
+    user.sp -= skill.spCost;
+    const results = targets.map((target) => {
+      const power = Math.max(1, Math.floor(user.mgk * skill.mgkMultiplier));
+      const amount = skill.operation === 'restore_hp'
+        ? Math.min(power, target.maxHp - target.hp)
+        : Math.min(power, target.hp);
+      return { id: target.id, amount };
+    });
+    const cameraBeforeSkill = { ...getCameraTransform() };
+    const zoom = Math.max(cameraBeforeSkill.scale * 1.35, 1.7);
+    state.animationLock = true;
+    updateTurnInfo();
+    setMessage(`${user.name} は ${skill.name}を唱えた！`);
+
+    const run = async () => {
+      await animateCamera(getCameraAt(center.x + 0.5, center.y + 0.5, zoom), 300);
+      await wait(240);
+      let totalExp = 0;
+      for (const result of results) {
+        const target = units.find((unit) => unit.id === result.id);
+        if (!target) continue;
+        if (skill.operation === 'restore_hp') {
+          target.hp = Math.min(target.maxHp, target.hp + result.amount);
+        } else {
+          target.hp = Math.max(0, target.hp - result.amount);
+          if (target.hp <= 0 && target.team === 'enemy') {
+            state.pendingBounty += target.bounty;
+            totalExp += target.expReward;
+          }
+        }
+      }
+
+      let levelUp = null;
+      if (totalExp > 0) {
+        levelUp = grantExperience(user, totalExp);
+        setMessage(`${skill.name}で敵を倒した！ ${user.name} は ${totalExp} EXPを獲得`);
+      } else {
+        const totalAmount = results.reduce((sum, result) => sum + result.amount, 0);
+        setMessage(skill.operation === 'restore_hp'
+          ? `${skill.name}！ 味方のHPが合計${totalAmount}回復`
+          : `${skill.name}！ 敵に合計${totalAmount}ダメージ`);
+      }
+
+      state.combatEffect = {
+        phase: 'skill',
+        operation: skill.operation,
+        center,
+        range: skill.range,
+        results,
+        progress: 0
+      };
+      updateTurnInfo();
+      draw();
+      await animateCombatEffect(1000);
+      state.combatEffect = null;
+      draw();
+      await animateCamera(cameraBeforeSkill, 300);
+      state.camera = null;
+      draw();
+      await wait(1000);
+
+      if (levelUp?.levelsGained > 0) showLevelUp(user, levelUp, onComplete);
+      else if (onComplete) onComplete();
+    };
+    run();
+    return true;
   }
 
   function performAttack(attacker, target, onComplete) {
-    if (!attacker || !target || attacker.hp <= 0 || target.hp <= 0 || attacker.team === target.team) {
+    if (
+      !attacker
+      || !target
+      || attacker.hp <= 0
+      || target.hp <= 0
+      || attacker.team === target.team
+      || !isFacingTarget(attacker, target)
+    ) {
       if (onComplete) onComplete();
       return;
     }
     const damage = Math.max(1, attacker.attack - target.defense + Math.floor(Math.random() * 3));
-    target.hp = Math.max(0, target.hp - damage);
-    setMessage(`${attacker.name} の攻撃！ ${target.name} に ${damage} ダメージ`);
-    if (target.hp <= 0) {
-      setMessage(`${target.name} は倒れた`);
-      if (target.team === 'enemy') {
-        state.pendingBounty += target.bounty;
-        const levelUp = grantExperience(attacker, target.expReward);
-        setMessage(`${target.name} を倒した！ ${attacker.name} は ${target.expReward} EXPを獲得`);
-        draw();
-        if (levelUp.levelsGained > 0) {
-          showLevelUp(attacker, levelUp, onComplete);
-          return;
-        }
-      }
-    }
-    draw();
-    if (onComplete) onComplete();
+    performDamageAction(attacker, target, damage, `${attacker.name} の攻撃！`, onComplete);
   }
 
   function grantExperience(unit, amount) {
@@ -648,6 +1785,7 @@
       unit.maxHp += 5;
       unit.hp = Math.min(unit.maxHp, unit.hp + 5);
       unit.attack += 1;
+      unit.mgk += 1;
       unit.defense += 1;
       levelsGained += 1;
     }
@@ -664,6 +1802,7 @@
       hp: unit.hp,
       maxHp: unit.maxHp,
       attack: unit.attack,
+      mgk: unit.mgk,
       defense: unit.defense,
       speed: unit.speed
     };
@@ -675,6 +1814,7 @@
       ['HP', 'hp'],
       ['最大HP', 'maxHp'],
       ['攻撃', 'attack'],
+      ['MGK', 'mgk'],
       ['防御', 'defense'],
       ['素早さ', 'speed']
     ];
@@ -751,24 +1891,122 @@
     if (onComplete) onComplete();
   }
 
-  function useHealingPotion(user, target) {
-    if (!user || !target || user.hp <= 0 || target.hp <= 0 || target.team !== 'ally') return false;
-    if (inventory.healingPotion.count <= 0) {
-      setMessage('回復薬を持っていません');
-      return false;
-    }
-    if (target.hp >= target.maxHp) {
-      setMessage(`${target.name} のHPは満タンです`);
+  function useBattleItem(user, target, item, onComplete) {
+    const userInventory = inventory.get(user.id);
+    const count = userInventory?.get(item.code) ?? 0;
+    if (!item.canUseInBattle || count <= 0) {
+      setMessage(`${item.name}を持っていません`);
       return false;
     }
 
-    const restored = Math.min(inventory.healingPotion.healAmount, target.maxHp - target.hp);
-    inventory.healingPotion.count -= 1;
-    target.hp += restored;
-    setMessage(`${user.name} は ${target.name} に回復薬を使った（HP ${restored} 回復）`);
+    if (item.effect.operation === 'restore_hp') {
+      if (target.hp >= target.maxHp) {
+        setMessage(`${target.name} のHPは満タンです`);
+        return false;
+      }
+      const restored = Math.min(item.effect.amount, target.maxHp - target.hp);
+      target.hp += restored;
+      userInventory.set(item.code, count - 1);
+      setMessage(`${user.name} は ${target.name} に${item.name}を使った（HP ${restored} 回復）`);
+    } else if (item.effect.operation === 'damage_hp') {
+      userInventory.set(item.code, count - 1);
+      performDamageAction(
+        user,
+        target,
+        item.effect.amount,
+        `${user.name} は ${item.name}を使った！`,
+        onComplete
+      );
+      return true;
+    } else {
+      throw new Error(`未対応のアイテム効果です: ${item.effect.operation}`);
+    }
+
     updateTurnInfo();
     draw();
+    if (onComplete) onComplete();
     return true;
+  }
+
+  function confirmSelectedAttackItem() {
+    const active = getActiveUnit();
+    const item = itemDefinitionsByCode.get(state.selectedItemCode);
+    const target = units.find((unit) => unit.id === state.selectedItemTargetId && unit.hp > 0);
+    if (!active || active.team !== 'ally' || !item || item.effect.operation !== 'damage_hp') return;
+    const targetDistance = target ? getForwardDistance(active, target) : null;
+    if (
+      !target
+      || target.team !== item.effect.target
+      || targetDistance === null
+      || targetDistance > item.effect.range
+    ) {
+      state.selectedItemTargetId = null;
+      setMessage('使用対象がいません');
+      draw();
+      return;
+    }
+
+    state.movementConfirmed = true;
+    state.animationLock = true;
+    state.actionMode = null;
+    state.selectedItemCode = null;
+    state.selectedItemTargetId = null;
+    updateTurnInfo();
+    const onComplete = () => {
+      state.animationLock = false;
+      updateTurnInfo();
+      if (!checkBattleOver()) advanceTurn();
+    };
+    if (useBattleItem(active, target, item, onComplete)) {
+      draw();
+      return;
+    }
+
+    state.animationLock = false;
+    state.movementConfirmed = false;
+    state.actionMode = 'item';
+    state.selectedItemCode = item.code;
+    state.selectedItemTargetId = target.id;
+    updateTurnInfo();
+    draw();
+  }
+
+  function confirmSelectedSkill() {
+    const active = getActiveUnit();
+    const skill = skillDefinitionsById.get(state.selectedSkillId);
+    const center = state.skillCenter;
+    if (!active || active.team !== 'ally' || !skill || !center) return;
+    if (!getSkillCenterTiles(active, skill).has(`${center.x},${center.y}`)) {
+      state.skillCenter = null;
+      setMessage('スキルの中心点を青い範囲から選択してください');
+      updateTurnInfo();
+      draw();
+      return;
+    }
+
+    state.movementConfirmed = true;
+    state.animationLock = true;
+    state.actionMode = null;
+    state.selectedSkillId = null;
+    state.skillCenter = null;
+    updateTurnInfo();
+    const onComplete = () => {
+      state.animationLock = false;
+      updateTurnInfo();
+      if (!checkBattleOver()) advanceTurn();
+    };
+    if (performAreaSkill(active, skill, center, onComplete)) {
+      draw();
+      return;
+    }
+
+    state.animationLock = false;
+    state.movementConfirmed = false;
+    state.actionMode = 'skill';
+    state.selectedSkillId = skill.id;
+    state.skillCenter = center;
+    updateTurnInfo();
+    draw();
   }
 
   function chooseBestMoveTile(unit, allies) {
@@ -805,6 +2043,7 @@
         const occupied = getUnitAt(moveTarget.x, moveTarget.y);
         if (!occupied) {
           setMessage(`${unit.name} は ${moveTarget.x},${moveTarget.y} へ移動した`);
+          unit.facing = getLastMovementDirection(unit, moveTarget.x, moveTarget.y);
           animateUnitMove(unit, moveTarget.x, moveTarget.y, () => {
             const attackTargets = getAttackTargets(unit);
             if (attackTargets.length) {
@@ -866,6 +2105,7 @@
     updateTurnInfo();
     setMessage(`${active.name} の移動位置を変更中...`);
     draw();
+    active.facing = getLastMovementDirection(active, x, y, active.x, active.y, active.moveRange * 2);
     animateUnitMove(active, x, y, () => {
       selected = active.id;
       state.animationLock = false;
@@ -921,12 +2161,12 @@
     if (state.actionMode === 'attack') {
       const active = getActiveUnit();
       if (!active || active.team !== 'ally' || unit.team !== 'enemy') {
-        setMessage('攻撃する敵のマスを選択してください');
+        setMessage('向いている方向にいる敵のマスを選択してください');
         draw();
         return;
       }
-      if (manhattan(active, unit) !== 1) {
-        setMessage('攻撃範囲外です');
+      if (!isFacingTarget(active, unit)) {
+        setMessage('向いている方向に隣接する敵を選択してください');
         draw();
         return;
       }
@@ -935,25 +2175,54 @@
       state.animationLock = true;
       state.actionMode = null;
       updateTurnInfo();
-      setTimeout(() => {
-        performAttack(active, unit, () => {
-          state.animationLock = false;
-          updateTurnInfo();
-          if (!checkBattleOver()) advanceTurn();
-        });
-      }, 180);
+      performAttack(active, unit, () => {
+        state.animationLock = false;
+        updateTurnInfo();
+        if (!checkBattleOver()) advanceTurn();
+      });
       draw();
       return;
     }
 
     if (state.actionMode === 'item') {
       const active = getActiveUnit();
-      if (!active || active.team !== 'ally' || unit.team !== 'ally') {
-        setMessage('回復する味方のマスを選択してください');
+      const item = itemDefinitionsByCode.get(state.selectedItemCode);
+      if (!active || active.team !== 'ally' || !item) {
+        setMessage('使用するアイテムを選択してください');
         draw();
         return;
       }
-      if (unit.hp >= unit.maxHp) {
+      if (item.effect.operation === 'damage_hp') {
+        if (unit.team !== item.effect.target) {
+          state.selectedItemTargetId = null;
+          setMessage('攻撃範囲内の敵を選択してください');
+          draw();
+          return;
+        }
+        const distance = getForwardDistance(active, unit);
+        if (distance === null || distance > item.effect.range) {
+          state.selectedItemTargetId = null;
+          setMessage('アイテムの攻撃範囲外です');
+          draw();
+          return;
+        }
+        state.selectedItemTargetId = unit.id;
+        setMessage(`${unit.name}を使用対象に選択しました。「使用」で確定します`);
+        draw();
+        return;
+      }
+
+      if (unit.team !== item.effect.target) {
+        setMessage(`${item.effect.target === 'ally' ? '味方' : '敵'}を選択してください`);
+        draw();
+        return;
+      }
+      if (Number.isFinite(item.effect.range) && manhattan(active, unit) > item.effect.range) {
+        setMessage('アイテムの射程外です');
+        draw();
+        return;
+      }
+      if (item.effect.operation === 'restore_hp' && unit.hp >= unit.maxHp) {
         setMessage(`${unit.name} のHPは満タンです`);
         draw();
         return;
@@ -962,18 +2231,25 @@
       state.movementConfirmed = true;
       state.animationLock = true;
       state.actionMode = null;
+      state.selectedItemCode = null;
+      state.selectedItemTargetId = null;
       updateTurnInfo();
-      if (useHealingPotion(active, unit)) {
+      if (useBattleItem(active, unit, item, () => {
         setTimeout(() => {
           state.animationLock = false;
           updateTurnInfo();
           if (!checkBattleOver()) advanceTurn();
         }, 350);
+      })) {
+        draw();
       } else {
         state.animationLock = false;
+        state.movementConfirmed = false;
+        state.actionMode = 'item';
+        state.selectedItemCode = item.code;
         updateTurnInfo();
+        draw();
       }
-      draw();
       return;
     }
 
@@ -992,11 +2268,45 @@
     const rect = canvas.getBoundingClientRect();
     const x = (e.clientX - rect.left) * W / rect.width;
     const y = (e.clientY - rect.top) * H / rect.height;
-    if (y >= 430) return;
+    if (y >= 480) return;
 
     const cell = getGridFromPointer(x, y);
     const active = getActiveUnit();
     if (!cell) return;
+
+    if (state.actionMode === 'skill') {
+      const skill = skillDefinitionsById.get(state.selectedSkillId);
+      if (!active || !skill) return;
+      const cellKey = `${cell.x},${cell.y}`;
+      if (getSkillCenterTiles(active, skill).has(cellKey)) {
+        state.skillCenter = { x: cell.x, y: cell.y };
+        setMessage(`${skill.name}の中心点を選択しました。効果範囲を確認して「発動」を押してください`);
+      } else if (!state.skillCenter) {
+        setMessage('青い範囲からスキルの中心点を選択してください');
+      } else {
+        setMessage('選択した中心点の範囲を確認して「発動」を押してください');
+      }
+      updateTurnInfo();
+      draw();
+      return;
+    }
+
+    const cellKey = `${cell.x},${cell.y}`;
+    const choosingMove = active
+      && active.team === 'ally'
+      && !state.movementConfirmed
+      && !state.actionMode;
+    if (
+      choosingMove
+      && !state.movementTiles.has(cellKey)
+      && cellKey !== state.movementOrigin
+    ) {
+      const facing = getFacingTowardCell(active, cell);
+      if (active.facing !== facing) {
+        active.facing = facing;
+        draw();
+      }
+    }
 
     const occupant = getUnitAt(cell.x, cell.y);
     if (occupant) {
@@ -1009,8 +2319,11 @@
       return;
     }
 
-    if (state.actionMode === 'attack') setMessage('攻撃する敵のマスを選択してください');
-    else if (state.actionMode === 'item') setMessage('回復する味方のマスを選択してください');
+    if (state.actionMode === 'attack') setMessage('向いている方向にいる敵のマスを選択してください');
+    else if (state.actionMode === 'item') {
+      const item = itemDefinitionsByCode.get(state.selectedItemCode);
+      setMessage(`${item?.effect.target === 'ally' ? '味方' : '敵'}を選択してください`);
+    }
   }
 
   function handleButtonClick(mode) {
@@ -1018,9 +2331,7 @@
     if (!active || active.team !== 'ally' || state.battleOver || state.animationLock) return;
     state.actionMode = state.actionMode === mode ? null : mode;
     if (state.actionMode === 'attack') {
-      setMessage(`${active.name} の攻撃対象を選択してください`);
-    } else if (state.actionMode === 'item') {
-      setMessage('回復する味方を選択してください');
+      setMessage(`${active.name} の正面にいる敵を選択してください`);
     } else {
       setMessage(`${active.name} の行動を選択してください`);
     }
@@ -1029,7 +2340,20 @@
   }
 
   ui.attackBtn.addEventListener('click', () => handleButtonClick('attack'));
-  ui.itemBtn.addEventListener('click', () => handleButtonClick('item'));
+  ui.itemBtn.addEventListener('click', openItemInventory);
+  ui.skillBtn.addEventListener('click', openSkillInventory);
+  ui.useItemActionBtn.addEventListener('click', confirmSelectedAttackItem);
+  ui.backFromItemTargetBtn.addEventListener('click', returnToItemInventory);
+  ui.activateSkillBtn.addEventListener('click', confirmSelectedSkill);
+  ui.backFromSkillTargetBtn.addEventListener('click', returnToSkillInventory);
+  ui.closeItemInventoryBtn.addEventListener('click', closeItemInventory);
+  ui.closeSkillInventoryBtn.addEventListener('click', closeSkillInventory);
+  ui.itemInventoryDialog.addEventListener('click', (event) => {
+    if (event.target === ui.itemInventoryDialog) closeItemInventory();
+  });
+  ui.skillInventoryDialog.addEventListener('click', (event) => {
+    if (event.target === ui.skillInventoryDialog) closeSkillInventory();
+  });
   ui.waitBtn.addEventListener('click', () => {
     const active = getActiveUnit();
     if (!active || active.team !== 'ally' || state.battleOver || state.animationLock) return;
@@ -1038,9 +2362,84 @@
     setMessage(`${active.name} は待機した`);
     advanceTurn();
   });
-  ui.replayBtn.addEventListener('click', resetBattle);
+  ui.returnFieldBtn.addEventListener('click', returnToField);
+  ui.backToWorldButton.addEventListener('click', returnToWorldMap);
+  ui.worldMapWrap.addEventListener('pointerdown', startJoystick);
+  ui.worldMapWrap.addEventListener('pointermove', (event) => {
+    if (event.pointerId === joystickPointerId) updateJoystick(event);
+  });
+  ui.worldMapWrap.addEventListener('pointerup', stopJoystick);
+  ui.worldMapWrap.addEventListener('pointercancel', stopJoystick);
+  ui.worldMapWrap.addEventListener('lostpointercapture', stopJoystick);
+  ui.fieldScreen.addEventListener('pointerdown', (event) => {
+    if (ui.mapEntryDialog.hidden && state.pendingEntryMapId && !ui.virtualJoystick.contains(event.target)) {
+      openMapEntryDialog();
+    }
+  });
+  ui.enterMapButton.addEventListener('click', enterSelectedMap);
+  ui.cancelMapButton.addEventListener('click', closeMapEntryDialog);
   document.addEventListener('pointerdown', continueAfterLevelUp, true);
   canvas.addEventListener('pointerdown', pointer);
+  const worldKeys = {
+    arrowup: 'up',
+    w: 'up',
+    arrowdown: 'down',
+    s: 'down',
+    arrowleft: 'left',
+    a: 'left',
+    arrowright: 'right',
+    d: 'right'
+  };
+  const worldDirectionDeltas = {
+    up: [0, -6],
+    down: [0, 6],
+    left: [-6, 0],
+    right: [6, 0]
+  };
+  const heldWorldDirections = new Set();
+  let worldKeyboardTimer = null;
+  const moveWithHeldKeys = () => {
+    let dx = 0;
+    let dy = 0;
+    for (const direction of heldWorldDirections) {
+      dx += worldDirectionDeltas[direction][0];
+      dy += worldDirectionDeltas[direction][1];
+    }
+    if (dx && dy) {
+      dx *= Math.SQRT1_2;
+      dy *= Math.SQRT1_2;
+    }
+    moveWorldPlayer(dx, dy);
+  };
+  document.addEventListener('keydown', (event) => {
+    const direction = worldKeys[event.key.toLowerCase()];
+    if (!direction || ui.fieldScreen.hidden) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    heldWorldDirections.add(direction);
+    moveWithHeldKeys();
+    if (worldKeyboardTimer === null) {
+      worldKeyboardTimer = window.setInterval(moveWithHeldKeys, 70);
+    }
+  });
+  const stopWorldKeyboardMove = (event) => {
+    const direction = worldKeys[event.key.toLowerCase()];
+    if (!direction) return;
+    heldWorldDirections.delete(direction);
+    if (heldWorldDirections.size === 0 && worldKeyboardTimer !== null) {
+      window.clearInterval(worldKeyboardTimer);
+      worldKeyboardTimer = null;
+    }
+  };
+  document.addEventListener('keyup', stopWorldKeyboardMove);
+  window.addEventListener('resize', syncDisplaySize);
+  window.addEventListener('blur', () => {
+    heldWorldDirections.clear();
+    if (worldKeyboardTimer !== null) {
+      window.clearInterval(worldKeyboardTimer);
+      worldKeyboardTimer = null;
+    }
+  });
 
   for (const unit of units) {
     unit.side = unit.team;
@@ -1050,8 +2449,10 @@
   state.activeUnitId = null;
   state.focusId = null;
   selected = null;
+  ui.battleScreen.hidden = true;
+  ui.fieldScreen.hidden = false;
+  syncDisplaySize();
+  drawWorldMap();
   updateTurnInfo();
-  setMessage('戦闘に突入します');
   draw();
-  startBattle();
 })();
